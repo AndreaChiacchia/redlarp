@@ -3301,10 +3301,12 @@ fn create() -> windows::core::Result<Host> {
                 "LARP_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it"
             );
         }
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        if let Some(desc) = &desc {
+            larp_shader::emit::set_host_vendor(desc.VendorId);
+            tracing::info!(vendor = format_args!("{:#06x}", desc.VendorId), raw_clamp = larp_shader::emit::raw_clamp(), "host device: adapter vendor");
+        }
+        let nvidia = desc.as_ref().is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
