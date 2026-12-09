@@ -229,6 +229,11 @@ pub fn run(
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
+    // `LARP_GRAPH_NODES=report` and `LARP_JOIN_WAKE=report|1|all` (GIMZZY larp V4
+    // port; unset: nothing placed). Only for the known build; every place is
+    // compared byte for byte first.
+    // SAFETY: the image is mapped at its base and no title code runs yet.
+    unsafe { larp_hle::graphnodes::install(&hash, image.base()) };
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());

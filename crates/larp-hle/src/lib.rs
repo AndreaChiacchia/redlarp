@@ -30,6 +30,9 @@ macro_rules! assert_layout {
 
 pub mod cpureport;
 pub mod firstperson;
+pub mod graphnodes;
+pub mod hookguard;
+mod joinwake;
 mod host;
 pub mod mousehook;
 pub mod modules;
