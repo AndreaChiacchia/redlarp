@@ -28,6 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::uniform::idoms;
 use super::{Attr, Bin, Inst, Module, Op, Rmw, Term, Ty, TypeDef, V, for_each_operand, map_operands, pred, successors};
 
 type Why = &'static str;
@@ -64,76 +65,6 @@ const MEMORY: Why = "lane pairs: thread-group memory";
 const BALLOT_USE: Why = "lane pairs: a ballot read other than by its dwords";
 const REDUCTION: Why = "lane pairs: a wave reduction the pairing does not combine";
 const MALFORMED: Why = "lane pairs: the paired module is not well formed";
-
-/// Immediate dominators of the graph `succ` from `root` (Cooper, Harvey and Kennedy;
-/// `usize::MAX` for nodes not reached).
-pub(super) fn idoms(succ: &[Vec<usize>], root: usize) -> Vec<usize> {
-    let n = succ.len();
-    let mut seen = vec![false; n];
-    let mut post = Vec::new();
-    let mut stack = vec![(root, 0usize)];
-    seen[root] = true;
-    while let Some(top) = stack.last_mut() {
-        let (b, k) = *top;
-        top.1 += 1;
-        match succ[b].get(k) {
-            Some(&s) if !seen[s] => {
-                seen[s] = true;
-                stack.push((s, 0));
-            }
-            Some(_) => {}
-            None => {
-                post.push(b);
-                stack.pop();
-            }
-        }
-    }
-    post.reverse();
-    let rpo = post;
-    let mut order = vec![usize::MAX; n];
-    for (i, &b) in rpo.iter().enumerate() {
-        order[b] = i;
-    }
-    let mut preds = vec![Vec::new(); n];
-    for &b in &rpo {
-        for &s in &succ[b] {
-            preds[s].push(b);
-        }
-    }
-    let mut idom = vec![usize::MAX; n];
-    idom[root] = root;
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in rpo.iter().skip(1) {
-            let mut new = usize::MAX;
-            for &p in &preds[b] {
-                if idom[p] == usize::MAX {
-                    continue;
-                }
-                new = if new == usize::MAX {
-                    p
-                } else {
-                    let (mut x, mut y) = (p, new);
-                    while x != y {
-                        while order[x] > order[y] {
-                            x = idom[x];
-                        }
-                        while order[y] > order[x] {
-                            y = idom[y];
-                        }
-                    }
-                    x
-                };
-            }
-            if new != idom[b] {
-                idom[b] = new;
-                changed = true;
-            }
-        }
-    }
-    idom
-}
 
 struct Pairing<'m> {
     m: &'m mut Module,
@@ -441,19 +372,6 @@ impl Module {
             p.m.insts[i as usize].op = op;
         }
         self.well_formed()
-    }
-
-    /// The declaration of `dx.op.<name>` returning `ret` for `params` after the code.
-    pub(super) fn dx_func(&mut self, name: &str, attr: Attr, ret: Ty, params: &[Ty]) -> u32 {
-        let i32t = self.int(32);
-        let mut all = vec![i32t];
-        all.extend_from_slice(params);
-        let fty = self.func_ty(ret, all);
-        self.ptr(fty);
-        let V::Func(f) = self.function(&format!("dx.op.{name}"), fty, Some(attr), false) else {
-            unreachable!()
-        };
-        f
     }
 
     /// A new instruction at the end of `out`.

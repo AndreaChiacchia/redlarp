@@ -44,8 +44,7 @@
 use std::collections::HashMap;
 
 use super::opt::{Effect, effect};
-use super::pairs::idoms;
-use super::{Attr, Module, Op, Term, V, map_operands, successors};
+use super::{Attr, Module, Op, Term, Ty, V, map_operands, successors};
 
 /// `dx.op` codes whose result is the lane's own, whatever the operands.
 const SOURCES: &[i64] = &[
@@ -120,7 +119,102 @@ const FIRST_LANE: &[&str] = &[
     "dx.op.textureGather.",
 ];
 
+/// Immediate dominators of the graph `succ` from `root` (Cooper, Harvey and Kennedy;
+/// `usize::MAX` for nodes not reached).
+pub(super) fn idoms(succ: &[Vec<usize>], root: usize) -> Vec<usize> {
+    let n = succ.len();
+    let mut seen = vec![false; n];
+    let mut post = Vec::new();
+    let mut stack = vec![(root, 0usize)];
+    seen[root] = true;
+    while let Some(top) = stack.last_mut() {
+        let (b, k) = *top;
+        top.1 += 1;
+        match succ[b].get(k) {
+            Some(&s) if !seen[s] => {
+                seen[s] = true;
+                stack.push((s, 0));
+            }
+            Some(_) => {}
+            None => {
+                post.push(b);
+                stack.pop();
+            }
+        }
+    }
+    post.reverse();
+    let rpo = post;
+    let mut order = vec![usize::MAX; n];
+    for (i, &b) in rpo.iter().enumerate() {
+        order[b] = i;
+    }
+    let mut preds = vec![Vec::new(); n];
+    for &b in &rpo {
+        for &s in &succ[b] {
+            preds[s].push(b);
+        }
+    }
+    let mut idom = vec![usize::MAX; n];
+    idom[root] = root;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in rpo.iter().skip(1) {
+            let mut new = usize::MAX;
+            for &p in &preds[b] {
+                if idom[p] == usize::MAX {
+                    continue;
+                }
+                new = if new == usize::MAX {
+                    p
+                } else {
+                    let (mut x, mut y) = (p, new);
+                    while x != y {
+                        while order[x] > order[y] {
+                            x = idom[x];
+                        }
+                        while order[y] > order[x] {
+                            y = idom[y];
+                        }
+                    }
+                    x
+                };
+            }
+            if new != idom[b] {
+                idom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    idom
+}
+
 impl Module {
+    /// The `dx.op` code of instruction `i`, if it is such a call. A copy of
+    /// `pairs.rs`'s own: that file is keyed per program (only where lanes are
+    /// paired), and this one is in every compute program's key.
+    fn dx_op_code(&self, i: u32) -> Option<i64> {
+        match &self.insts[i as usize].op {
+            Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.") => {
+                args.first().and_then(|&a| self.int_value(a))
+            }
+            _ => None,
+        }
+    }
+
+    /// The declaration of `dx.op.<name>` returning `ret` for `params` after the code.
+    pub(super) fn dx_func(&mut self, name: &str, attr: Attr, ret: Ty, params: &[Ty]) -> u32 {
+        let i32t = self.int(32);
+        let mut all = vec![i32t];
+        all.extend_from_slice(params);
+        let fty = self.func_ty(ret, all);
+        self.ptr(fty);
+        let V::Func(f) = self.function(&format!("dx.op.{name}"), fty, Some(attr), false) else {
+            unreachable!()
+        };
+        f
+    }
+
     /// The global pointer `p` points into (the global, or an element or cast of a pointer
     /// into it); `None` where that cannot be told (a select or join of pointers).
     fn base_global(&self, p: V) -> Option<u32> {
@@ -162,7 +256,7 @@ impl Module {
     /// Whether call `i` of function `f` (a body instruction) may give the lanes that run it
     /// together different values, with `varies` saying it of an operand.
     fn call_varies(&self, i: u32, f: u32, args: &[V], varies: impl Fn(V) -> bool) -> bool {
-        match self.dx_code(i) {
+        match self.dx_op_code(i) {
             Some(code) if SOURCES.contains(&code) => return true,
             Some(code) if WAVE_WIDE.contains(&code) => return false,
             Some(WAVE_READ_AT) => return args.get(2).is_none_or(|&l| varies(l)),
