@@ -400,12 +400,24 @@ pub extern "system" fn CreateThread(
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
     if bound_to().is_none() {
-        return create(attributes, stack, start, parameter, flags, id);
+        if rec_mode() == RecMode::Off {
+            return create(attributes, stack, start, parameter, flags, id);
+        }
+        let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
+        if thread.is_null() {
+            return thread;
+        }
+        rec_created(thread, start, parameter);
+        if flags & CREATE_SUSPENDED == 0 {
+            host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
+        }
+        return thread;
     }
     let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
     if thread.is_null() {
         return thread;
     }
+    rec_created(thread, start, parameter);
     bind(thread, Side::Title);
     if flags & CREATE_SUSPENDED == 0 {
         host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
@@ -684,6 +696,160 @@ fn boost_start() {
     unsafe { atexit(at_crt_exit) };
 }
 
+// ---------------------------------------------------------------------------
+// `LARP_RECORD_PRIORITY=report|above|1|highest`: the title's render thread
+// and recording threads at ABOVE_NORMAL (1) or the job pools' HIGHEST (2).
+// Reduced from GIMZZY larp V4's `recordside.rs` (GPL-3.0-or-later): only its
+// `priority` part, which needs no hybrid CPU. The title sets the job workers
+// to HIGHEST (2) and the render/recording threads to ABOVE_NORMAL/NORMAL, so
+// on a 4-core host the threads that record the frame lose the cores to pool
+// jobs. Unset: nothing. Only for the known build (title+0x2215ea0 trampoline
+// bytes checked).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecMode {
+    Off,
+    Report,
+    Above,
+    Highest,
+}
+
+impl RecMode {
+    fn target_priority(self) -> Option<i32> {
+        match self {
+            RecMode::Above => Some(REC_THREAD_PRIORITY_ABOVE_NORMAL),
+            RecMode::Highest => Some(REC_THREAD_PRIORITY_HIGHEST),
+            RecMode::Off | RecMode::Report => None,
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            RecMode::Off => "0",
+            RecMode::Report => "report",
+            RecMode::Above => "above",
+            RecMode::Highest => "1",
+        }
+    }
+}
+
+fn parse_rec_mode(value: Option<&str>) -> RecMode {
+    match value.map(str::trim) {
+        Some("report") => RecMode::Report,
+        Some("above") => RecMode::Above,
+        Some("1") | Some("highest") => RecMode::Highest,
+        _ => RecMode::Off,
+    }
+}
+
+fn rec_mode() -> RecMode {
+    static MODE: OnceLock<RecMode> = OnceLock::new();
+    *MODE.get_or_init(|| parse_rec_mode(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
+}
+
+/// Whether `LARP_RECORD_PRIORITY` raises render/recording threads to `HIGHEST` (`2`),
+/// used by `audio.rs` to keep the XMA decoder thread at parity so audio does not cut out.
+pub(crate) fn record_priority_is_highest() -> bool {
+    rec_mode() == RecMode::Highest
+}
+
+const REC_TRAMPOLINE: usize = 0x2215ea0;
+const REC_TRAMPOLINE_BYTES: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20];
+const REC_RENDER: usize = 0x23cefb0;
+const REC_RECORDER: usize = 0x43c4140;
+const REC_THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+const REC_THREAD_PRIORITY_HIGHEST: i32 = 2;
+
+/// Thread id → 1 render, 2 recorder.
+static REC_THREADS: Mutex<Option<std::collections::HashMap<u32, u8>>> = Mutex::new(None);
+static REC_SEEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static REC_RAISED: AtomicU64 = AtomicU64::new(0);
+static REC_ASKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn rec_read<const N: usize>(at: usize) -> Option<[u8; N]> {
+    if at == 0 {
+        return None;
+    }
+    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+    let rpm = host!("kernel32.dll", "ReadProcessMemory": extern "system" fn(*mut c_void, *const c_void, *mut c_void, usize, *mut usize) -> i32);
+    let mut buf = [0u8; N];
+    let mut got = 0usize;
+    (rpm(process, at as *const c_void, buf.as_mut_ptr().cast(), N, &mut got) != 0 && got == N).then_some(buf)
+}
+
+/// The image is the known build (checked once).
+fn rec_known(base: usize) -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        let ok = rec_read::<5>(base + REC_TRAMPOLINE) == Some(REC_TRAMPOLINE_BYTES);
+        if ok {
+            tracing::info!("record priority (LARP_RECORD_PRIORITY): the title's thread trampoline is as in the known build");
+        } else {
+            tracing::warn!("record priority (LARP_RECORD_PRIORITY): the title's thread trampoline has other bytes; nothing is changed");
+        }
+        ok
+    })
+}
+
+/// Sorts a title thread at its creation, from the start it was given.
+fn rec_created(thread: *mut c_void, start: *const c_void, parameter: *mut c_void) {
+    if rec_mode() == RecMode::Off {
+        return;
+    }
+    let Some(base) = crate::runtime::main_image() else { return };
+    if start as usize != base + REC_TRAMPOLINE || !rec_known(base) {
+        return;
+    }
+    let Some(entry) = rec_read::<8>(parameter as usize).map(usize::from_le_bytes) else { return };
+    let class = match entry.wrapping_sub(base) {
+        REC_RENDER => 1u8,
+        REC_RECORDER => 2u8,
+        _ => return,
+    };
+    let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
+    if id == 0 {
+        return;
+    }
+    REC_SEEN[class as usize].fetch_add(1, Relaxed);
+    REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(id, class);
+}
+
+/// The title's `SetThreadPriority`: as asked, except a render or recording
+/// thread under `LARP_RECORD_PRIORITY=above|1|highest`, raised to the target priority.
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    let mode = rec_mode();
+    if mode == RecMode::Off {
+        return set(thread, priority);
+    }
+    let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
+    let class = REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&id).copied());
+    let Some(class) = class else { return set(thread, priority) };
+    REC_ASKED[class as usize].fetch_add(1, Relaxed);
+    let target = mode.target_priority();
+    let raised_to = target.filter(|&t| priority < t);
+    let total = REC_ASKED[1].load(Relaxed) + REC_ASKED[2].load(Relaxed);
+    if total <= 16 || total.is_power_of_two() {
+        tracing::info!(
+            "record priority (LARP_RECORD_PRIORITY={}): the title asks priority {priority} for its {} thread {id}{}; render threads seen {}, recording threads seen {}",
+            mode.text(),
+            if class == 1 { "render" } else { "recording" },
+            match raised_to {
+                Some(REC_THREAD_PRIORITY_HIGHEST) => ", set HIGHEST instead",
+                Some(REC_THREAD_PRIORITY_ABOVE_NORMAL) => ", set ABOVE_NORMAL instead",
+                _ => "",
+            },
+            REC_SEEN[1].load(Relaxed),
+            REC_SEEN[2].load(Relaxed),
+        );
+    }
+    if let Some(target_prio) = raised_to {
+        REC_RAISED.fetch_add(1, Relaxed);
+        return set(thread, target_prio);
+    }
+    set(thread, priority)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "placement",
@@ -698,14 +864,29 @@ pub(crate) fn module() -> HleModule {
             hle_export!(SetThreadAffinityMask),
             hle_export!(CreateThread),
             hle_export!(SetProcessPriorityBoost),
+            hle_export!(SetThreadPriority),
         ],
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Boost, CONSOLE_PROCESSORS, Mode, largest_cache_mask, parse_boost_mode, parse_mode};
+    use super::{Boost, CONSOLE_PROCESSORS, Mode, RecMode, largest_cache_mask, parse_boost_mode, parse_mode, parse_rec_mode};
     use std::ffi::OsStr;
+
+    #[test]
+    fn rec_mode_parses_expected_values() {
+        assert_eq!(parse_rec_mode(None), RecMode::Off);
+        assert_eq!(parse_rec_mode(Some("")), RecMode::Off);
+        assert_eq!(parse_rec_mode(Some("0")), RecMode::Off);
+        assert_eq!(parse_rec_mode(Some("report")), RecMode::Report);
+        assert_eq!(parse_rec_mode(Some(" above ")), RecMode::Above);
+        assert_eq!(parse_rec_mode(Some("1")), RecMode::Highest);
+        assert_eq!(parse_rec_mode(Some("highest")), RecMode::Highest);
+        assert_eq!(RecMode::Above.target_priority(), Some(1));
+        assert_eq!(RecMode::Highest.target_priority(), Some(2));
+        assert_eq!(RecMode::Report.target_priority(), None);
+    }
 
     #[test]
     fn boost_mode_parses_expected_values() {
