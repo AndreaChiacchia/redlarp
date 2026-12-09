@@ -6,7 +6,9 @@
 
 ## 1. Objetivo
 
-Portar os 3 ajustes de scheduling que entregaram ~13% de redução de frame time no `perf9` (`48,6 → 42,1 ms`), isolando cada um em A/B e resolvendo o **corte de áudio** observado na `perf9` quando `LARP_RECORD_PRIORITY=1` competia com threads de áudio em 4C/8T.
+Portar os 3 ajustes de scheduling que entregaram ~13% de redução de frame time no `perf9` (`48,6 → 42,1 ms`), isolando cada um em A/B e garantindo **áudio 100% limpo** em 4C/8T saturado.
+
+> **Correção da premissa (2026-12-09):** o handout da `perf9` (`.refs/perf10b-src/HANDOUT-fork-local-perf9.md`, l.122–126 e l.223) **não** registra corte de áudio com `LARP_RECORD_PRIORITY=1` — o PR07 consta como a melhor configuração medida. O corte documentado foi com `LARP_FRAME_AHEAD` (perf5, já descartado). O risco de `HIGHEST` para o áudio continua plausível em 4C/8T (job workers do título já em `HIGHEST`), por isso a matriz mantém `2d` com controle de XMA, mas a hipótese precisa ser confirmada no log, não assumida.
 
 ---
 
@@ -27,9 +29,10 @@ Portar os 3 ajustes de scheduling que entregaram ~13% de redução de frame time
 ### 2.3 `PR07` — `LARP_RECORD_PRIORITY` (com mitigação de áudio)
 - **Origem:** `E:\Projetos\ForkGTA\.refs\perf10b-src\tree\crates\larp-hle\src\modules\placement.rs` (linhas 696–808).
 - **Alvo em `larp-amd`:** `crates/larp-hle/src/modules/placement.rs`.
-- **O que faz:** identifica as threads de render (`0x23cefb0`) e gravação (`0x43c4140`) pelo trampoline (`0x2215ea0`, validado byte-a-byte) e ajusta a prioridade em `SetThreadPriority`.
-- **Problema conhecido da `perf9`:** com `THREAD_PRIORITY_HIGHEST` (`2`), em 4C/8T saturado o áudio cortou quando o FPS caiu.
-- **Variação para o nosso A/B:** suportar comparação entre `ABOVE_NORMAL` (`1`) e `HIGHEST` (`2`), além de avaliar proteção para as threads de áudio/XMA (`audio.rs` / `apu.rs`).
+- **O que faz:** identifica as threads de render (`0x23cefb0`) e gravação (`0x43c4140`) pelo trampoline (`0x2215ea0`, validado byte-a-byte) e aplica a prioridade alvo **na criação** (thread ainda suspensa em `CreateThread`) e de novo a cada `SetThreadPriority` do título que peça menos que o alvo. Resumo na saída: threads vistas, pedidos, elevações.
+- **Modo `report`:** registra todo `SetThreadPriority` do título com a origem da thread (`entry title+0x… via trampoline` ou `start title+0x…` / endereço fora da imagem) e a prioridade pedida — é o que identifica a thread de mix/áudio do título para uma eventual proteção dirigida.
+- **Risco a verificar (não confirmado na `perf9`):** com `THREAD_PRIORITY_HIGHEST` (`2`), em 4C/8T saturado, a thread de áudio do título pode perder CPU quando o FPS cai (ver correção da premissa no §1).
+- **Variação para o nosso A/B:** comparar `ABOVE_NORMAL` (`1`) e `HIGHEST` (`2`); o decoder XMA fica no padrão (`LARP_XMA_PRIORITY=1`) salvo no `2d-xma-high`. Proteção adicional (thread de mix do título, decode Opus assíncrono em `apu.rs` como `VICTORY_APU_ASYNC`) só depois do `report` apontar a thread.
 
 ---
 
