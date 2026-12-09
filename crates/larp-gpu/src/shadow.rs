@@ -3120,6 +3120,7 @@ impl Shadow {
             // Final ranges there (`crate::finals`): taken once per
             // generation, then left alone.
             let once = |a: usize, b: usize| {
+                #[cfg(feature = "diagnostics")]
                 crate::regions::why(a, b, crate::regions::Why::Final);
                 self.copy(a, b)
             };
@@ -3131,6 +3132,7 @@ impl Shadow {
                 None => vec![(lo, hi)],
             };
             for (a, b) in plain {
+                #[cfg(feature = "diagnostics")]
                 crate::regions::why(a, b, crate::regions::Why::BySize);
                 copied += self.copy(a, b);
             }
