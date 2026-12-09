@@ -751,8 +751,30 @@ const REC_RECORDER: usize = 0x43c4140;
 const REC_THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
 const REC_THREAD_PRIORITY_HIGHEST: i32 = 2;
 
-/// Thread id → `(class, entry_off)` where `class` is 1 render, 2 recorder, 0 other trampoline thread.
-static REC_THREADS: Mutex<Option<std::collections::HashMap<u32, (u8, usize)>>> = Mutex::new(None);
+/// A title thread as made: `class` 1 render, 2 recorder, 0 any other
+/// (kept only under `report`); `start` the address `CreateThread` was
+/// given; `entry` the function the trampoline 0x2215ea0 runs, if it is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecThread {
+    class: u8,
+    start: usize,
+    entry: Option<usize>,
+}
+
+impl RecThread {
+    /// Where the thread came from, for the `report` lines: `title+0x…`
+    /// inside the title's image, else the bare address.
+    fn origin(&self, base: usize, size: usize) -> String {
+        let at = |a: usize| if a >= base && a - base < size { format!("title+{:#x}", a - base) } else { format!("{a:#x}") };
+        match self.entry {
+            Some(e) => format!("entry {} via trampoline {}", at(e), at(self.start)),
+            None => format!("start {}", at(self.start)),
+        }
+    }
+}
+
+/// Thread id → how it was made ([`RecThread`]).
+static REC_THREADS: Mutex<Option<std::collections::HashMap<u32, RecThread>>> = Mutex::new(None);
 static REC_SEEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static REC_RAISED: AtomicU64 = AtomicU64::new(0);
 static REC_ASKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -792,14 +814,17 @@ fn rec_created(thread: *mut c_void, start: *const c_void, parameter: *mut c_void
         return;
     }
     let Some(base) = crate::runtime::main_image() else { return };
-    if start as usize != base + REC_TRAMPOLINE || !rec_known(base) {
-        return;
-    }
-    let Some(entry) = rec_read::<8>(parameter as usize).map(usize::from_le_bytes) else { return };
-    let entry_off = entry.wrapping_sub(base);
-    let class = match entry_off {
-        REC_RENDER => 1u8,
-        REC_RECORDER => 2u8,
+    // Only a thread made through the known trampoline has an entry to sort
+    // by; under `report` every other one is kept too, with its start, so
+    // the lines below name where each thread the title sets came from.
+    let entry = if start as usize == base + REC_TRAMPOLINE && rec_known(base) {
+        rec_read::<8>(parameter as usize).map(usize::from_le_bytes)
+    } else {
+        None
+    };
+    let class = match entry.map(|e| e.wrapping_sub(base)) {
+        Some(REC_RENDER) => 1u8,
+        Some(REC_RECORDER) => 2u8,
         _ if mode == RecMode::Report => 0u8,
         _ => return,
     };
@@ -820,7 +845,7 @@ fn rec_created(thread: *mut c_void, start: *const c_void, parameter: *mut c_void
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert(id, (class, entry_off));
+        .insert(id, RecThread { class, start: start as usize, entry });
 }
 
 /// The title's `SetThreadPriority`: as asked, except a render or recording
@@ -833,28 +858,22 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     }
     let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
     let info = REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&id).copied());
-    let Some((class, entry_off)) = info else {
+    if info.is_none_or(|t| t.class == 0) {
         if mode == RecMode::Report {
             let n = REC_OTHER_REPORTED.fetch_add(1, Relaxed) + 1;
             if n <= 32 || n.is_power_of_two() {
+                let origin = match (info, crate::runtime::main_image()) {
+                    (Some(t), Some(base)) => t.origin(base, crate::runtime::image_size(base)),
+                    _ => "not made through CreateThread after start".to_owned(),
+                };
                 tracing::info!(
-                    "record priority (LARP_RECORD_PRIORITY=report): the title asks priority {priority} for non-trampoline thread {id}"
-                );
-            }
-        }
-        return set(thread, priority);
-    };
-    if class == 0 {
-        if mode == RecMode::Report {
-            let n = REC_OTHER_REPORTED.fetch_add(1, Relaxed) + 1;
-            if n <= 32 || n.is_power_of_two() {
-                tracing::info!(
-                    "record priority (LARP_RECORD_PRIORITY=report): the title asks priority {priority} for thread {id} (entry title+{entry_off:#x})"
+                    "record priority (LARP_RECORD_PRIORITY=report): the title asks priority {priority} for thread {id} ({origin})"
                 );
             }
         }
         return set(thread, priority);
     }
+    let class = info.map_or(0, |t| t.class);
     REC_ASKED[class as usize].fetch_add(1, Relaxed);
     let target = mode.target_priority();
     let raised_to = target.filter(|&t| priority < t);
@@ -892,7 +911,7 @@ fn rec_start() {
         match mode.target_priority() {
             Some(REC_THREAD_PRIORITY_HIGHEST) => "render and recording threads raised to HIGHEST (2) at creation and on SetThreadPriority",
             Some(REC_THREAD_PRIORITY_ABOVE_NORMAL) => "render and recording threads raised to ABOVE_NORMAL (1) at creation and on SetThreadPriority",
-            _ => "report only: logging all title SetThreadPriority calls (entry and priority)",
+            _ => "report only: the title's SetThreadPriority calls logged with each thread's start (or trampoline entry) and the priority asked",
         }
     );
     unsafe extern "C" {
@@ -901,13 +920,15 @@ fn rec_start() {
     extern "C" fn at_crt_exit() {
         let _ = std::panic::catch_unwind(|| {
             tracing::info!(
-                "record priority (LARP_RECORD_PRIORITY={}, at exit): render seen {} (asked {}), recording seen {} (asked {}), raised {}",
+                "record priority (LARP_RECORD_PRIORITY={}, at exit): render seen {} (asked {}), recording seen {} (asked {}), raised {}; \
+                 other threads' SetThreadPriority calls {}",
                 rec_mode().text(),
                 REC_SEEN[1].load(Relaxed),
                 REC_ASKED[1].load(Relaxed),
                 REC_SEEN[2].load(Relaxed),
                 REC_ASKED[2].load(Relaxed),
                 REC_RAISED.load(Relaxed),
+                REC_OTHER_REPORTED.load(Relaxed),
             );
         });
     }
@@ -936,8 +957,21 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{Boost, CONSOLE_PROCESSORS, Mode, RecMode, largest_cache_mask, parse_boost_mode, parse_mode, parse_rec_mode};
+    use super::{
+        Boost, CONSOLE_PROCESSORS, Mode, RecMode, RecThread, largest_cache_mask, parse_boost_mode, parse_mode, parse_rec_mode,
+    };
     use std::ffi::OsStr;
+
+    #[test]
+    fn rec_thread_origin_names_title_offsets_and_outside_addresses() {
+        let (base, size) = (0x1_4000_0000usize, 0x800_0000usize);
+        let tramp = RecThread { class: 0, start: base + 0x2215ea0, entry: Some(base + 0x123) };
+        assert_eq!(tramp.origin(base, size), "entry title+0x123 via trampoline title+0x2215ea0");
+        let plain = RecThread { class: 0, start: base + 0x4000, entry: None };
+        assert_eq!(plain.origin(base, size), "start title+0x4000");
+        let outside = RecThread { class: 0, start: 0x7ff0_0000_1000, entry: None };
+        assert_eq!(outside.origin(base, size), "start 0x7ff000001000");
+    }
 
     #[test]
     fn rec_mode_parses_expected_values() {
