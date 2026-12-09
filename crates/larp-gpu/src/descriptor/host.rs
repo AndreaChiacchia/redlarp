@@ -1463,14 +1463,20 @@ impl HostHeap {
         }
         // A write with a buffer view is marked changed even while the slot
         // stays in the set (the view's memory may differ); one without,
-        // only when it takes the slot out of the set. The slot is taken
-        // out in one atomic step, whatever a look first would find: a
-        // write with a buffer view on another thread cannot land between
-        // a look and the clear, and keep its bit behind a clear that never
-        // ran.
+        // only when it takes the slot out of the set. A non-buffer write on
+        // a slot whose bit is already clear returns via a plain read without
+        // an atomic write; if another thread sets the bit concurrently, the
+        // outcome matches clearing first and setting after. Otherwise `bit_off`
+        // clears atomically so no concurrent `bit_on` is lost.
         let was = if stride.is_some() {
             bit_on(&self.is_buffer, index);
             true
+        } else if self
+            .is_buffer
+            .get(index as usize >> 6)
+            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed) & 1u64 << (index & 63) == 0)
+        {
+            return;
         } else {
             bit_off(&self.is_buffer, index)
         };
