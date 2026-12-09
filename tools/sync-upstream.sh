@@ -40,7 +40,7 @@ die() { printf 'sync-upstream: %s\n' "$*" >&2; exit 1; }
 # A conflict that rerere resolved from an earlier sync needs no hand.
 resolved_by_rerere() {
     [ -z "$(git diff --name-only --diff-filter=U)" ] || return 1
-    git add -A >/dev/null
+    git add -u >/dev/null
     return 0
 }
 
