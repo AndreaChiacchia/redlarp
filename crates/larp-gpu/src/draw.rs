@@ -4084,7 +4084,59 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
-        for (n, &index) in slots.iter().enumerate() {
+        #[cfg(feature = "diagnostics")]
+        let parallel_end = if !all { named } else { slots.len() };
+        #[cfg(not(feature = "diagnostics"))]
+        let parallel_end = slots.len();
+        let workers = parallel_bufslots_workers(parallel_end);
+        let handle_layout = (workers > 1).then(|| heap.handle_layout()).flatten();
+        let workers = if handle_layout.is_some() { workers } else { 1 };
+        if let Some((start, count, step)) = handle_layout && workers > 1 {
+            let chunk_len = parallel_end.div_ceil(workers);
+            let mut results: Vec<Vec<Option<Picked>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = slots[..parallel_end]
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|&index| resolve_heap_slot(start, count, step, host, index))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            for (n, (&index, now)) in slots[..parallel_end]
+                .iter()
+                .zip(results.iter_mut().flat_map(|v| v.drain(..)))
+                .enumerate()
+            {
+                let _before = picks.take(index);
+                if alive
+                    && n % 64 == 63
+                    && let Some(why) = crate::descriptor::host::device_removed()
+                {
+                    alive = false;
+                    GONE.store(true, Ordering::Relaxed);
+                    let last: Vec<String> = slots[n - 63..=n]
+                        .iter()
+                        .filter_map(|&i| crate::descriptor::view(heap.handle(i)?).map(|v| format!("{i}: {v:?}")))
+                        .map(|s| s.chars().take(200).collect())
+                        .collect();
+                    tracing::error!(why, slot = index, "host device: removed while buffer views of the heap were made; one of: {last:#?}");
+                    crate::host::log_removal_context();
+                }
+                if let Some(now) = now {
+                    picks.put(index, now);
+                }
+            }
+        }
+        let seq_start = if workers > 1 { parallel_end } else { 0 };
+        for (n, &index) in slots.iter().enumerate().skip(seq_start) {
             let _before = picks.take(index);
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the
@@ -4111,18 +4163,7 @@ impl State {
                         tracing::error!(why, slot = index, "host device: removed while buffer views of the heap were made; one of: {last:#?}");
                         crate::host::log_removal_context();
                     }
-                    // The copy the slot shows (`buffer_copy`), not the one
-                    // the view's range alone would find.
-                    crate::descriptor::host::buffer_copy_watched(view).map(|(found, watch)| {
-                        let copy = found.map(|((shadow, address, len), _)| {
-                            #[cfg(feature = "diagnostics")]
-                            if host.shows(index, &shadow.buffer) == Some(false) {
-                                HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
-                            }
-                            (shadow.shared(), address, address + len)
-                        });
-                        Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
-                    })
+                    picked_of_view(host, index, handle, view)
                 }
                 _ => None,
             };
@@ -8373,5 +8414,71 @@ mod shared_table_tests {
         assert!(!target.owes(1));
         assert!(target.owes(2));
         assert_eq!((target.part, target.list, target.live, target.heap, target.writes), (5, 6, 7, 8, 10));
+    }
+}
+
+const PARALLEL_BUFSLOTS_THRESHOLD: usize = 256;
+
+fn parallel_bufslots_workers_for(len: usize, enabled: bool, available: usize) -> usize {
+    if !enabled || len < PARALLEL_BUFSLOTS_THRESHOLD {
+        return 1;
+    }
+    available.clamp(1, 8).min(len.div_ceil(PARALLEL_BUFSLOTS_THRESHOLD))
+}
+
+fn parallel_bufslots_workers(len: usize) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    parallel_bufslots_workers_for(len, crate::perf_flags::opt_parallel_bufslots(), available)
+}
+
+fn picked_of_view(
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+    handle: u64,
+    view: &View,
+) -> Option<Picked> {
+    crate::descriptor::host::buffer_copy_watched(view).map(|(found, watch)| {
+        let copy = found.map(|((shadow, address, len), _)| {
+            #[cfg(feature = "diagnostics")]
+            if host.shows(index, &shadow.buffer) == Some(false) {
+                HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+            }
+            (shadow.shared(), address, address + len)
+        });
+        let _ = (host, index);
+        Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
+    })
+}
+
+fn resolve_heap_slot(
+    start: u64,
+    count: u32,
+    step: u64,
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+) -> Option<Picked> {
+    let handle = (index < count).then(|| start + u64::from(index) * step)?;
+    let view = host.mirror(index, handle, true)?;
+    picked_of_view(host, index, handle, &view)
+}
+
+#[cfg(test)]
+mod parallel_bufslots_tests {
+    use super::{PARALLEL_BUFSLOTS_THRESHOLD, parallel_bufslots_workers_for};
+
+    #[test]
+    fn parallel_workers_stay_single_below_threshold_or_when_disabled() {
+        assert_eq!(parallel_bufslots_workers_for(0, true, 16), 1);
+        assert_eq!(parallel_bufslots_workers_for(PARALLEL_BUFSLOTS_THRESHOLD - 1, true, 16), 1);
+        assert_eq!(parallel_bufslots_workers_for(5300, false, 16), 1);
+        assert_eq!(parallel_bufslots_workers_for(5300, true, 1), 1);
+    }
+
+    #[test]
+    fn parallel_workers_scale_with_slots_and_cap_at_eight() {
+        assert_eq!(parallel_bufslots_workers_for(PARALLEL_BUFSLOTS_THRESHOLD, true, 16), 1);
+        assert_eq!(parallel_bufslots_workers_for(PARALLEL_BUFSLOTS_THRESHOLD + 1, true, 16), 2);
+        assert_eq!(parallel_bufslots_workers_for(5300, true, 16), 8);
+        assert_eq!(parallel_bufslots_workers_for(5300, true, 4), 4);
     }
 }

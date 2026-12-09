@@ -1385,6 +1385,9 @@ impl HostHeap {
     pub(crate) fn buffer_changes(&self) -> Vec<u32> {
         let mut slots = Vec::new();
         for (i, w) in self.changed.iter().enumerate() {
+            if w.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                continue;
+            }
             let mut bits = w.swap(0, std::sync::atomic::Ordering::Relaxed);
             while bits != 0 {
                 slots.push(i as u32 * 64 + bits.trailing_zeros());

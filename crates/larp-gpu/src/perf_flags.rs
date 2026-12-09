@@ -88,6 +88,18 @@ fn flag_opt_in(value: Option<&std::ffi::OsStr>) -> bool {
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
 }
 
+/// Parallel `heap_buffers` slot resolution (`LARP_PARALLEL_BUFSLOTS=0` / `off`
+/// disables for A/B comparison; remove kill-switch once RX 9070 XT A/B confirms).
+#[inline]
+pub(crate) fn opt_parallel_bufslots() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_PARALLEL_BUFSLOTS",
+        "parallel heap_buffers slot resolution",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{flag_on, flag_opt_in};
