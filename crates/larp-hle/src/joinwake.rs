@@ -324,6 +324,17 @@ fn ticks_ms() -> u64 {
     crate::graphnodes::ticks_per_ms().max(1)
 }
 
+/// Computes `(new_ask, added_wake)` when spilling pool 0's excess into a linked pool.
+fn spill_delta(existing_ask: Option<u32>, spill_ask: u32, busy: u32) -> (u32, u32) {
+    match existing_ask {
+        Some(prev) => {
+            let new_ask = prev.max(spill_ask);
+            (new_ask, new_ask.saturating_sub(prev))
+        }
+        None => (spill_ask, spill_ask.saturating_sub(busy)),
+    }
+}
+
 /// From the shared `TaskGraph_WaitAndReset` entry hook: `count` = graph+0x48,
 /// `nodes` = graph+0xb0, `ret_off` = the return address minus the image.
 pub(crate) fn entered(graph: u64, ret_off: u64, count: u32, nodes: u32, t: u64) {
@@ -400,15 +411,15 @@ pub(crate) fn entered(graph: u64, ret_off: u64, count: u32, nodes: u32, t: u64) 
                         Some(k) if k != 0 => {
                             if let Some(q) = state(k) {
                                 let ask = (q.busy + excess).min(q.n);
-                                let wake = ask.saturating_sub(q.busy);
-                                if wake > 0 {
-                                    // Pool 1's own entry may already ask; take the larger.
-                                    if k == 1 && plan[1].0 != 0 {
-                                        plan[1].1 = plan[1].1.max(ask);
-                                    } else {
-                                        plan[2] = (link, ask);
-                                    }
-                                    C.woken_spill.fetch_add(u64::from(wake), Relaxed);
+                                let existing = (k == 1 && plan[1].0 != 0).then_some(plan[1].1);
+                                let (new_ask, added) = spill_delta(existing, ask, q.busy);
+                                if existing.is_some() {
+                                    plan[1].1 = new_ask;
+                                } else if added > 0 {
+                                    plan[2] = (link, new_ask);
+                                }
+                                if added > 0 {
+                                    C.woken_spill.fetch_add(u64::from(added), Relaxed);
                                 }
                             } else {
                                 C.bad_pool.fetch_add(1, Relaxed);
@@ -643,7 +654,7 @@ pub fn at_exit() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, parse_mode, queued_from};
+    use super::{Mode, parse_mode, queued_from, spill_delta};
 
     #[test]
     fn join_wake_mode_parses_expected_values() {
@@ -659,5 +670,12 @@ mod tests {
     #[test]
     fn queued_from_counts_valid_deltas_and_ignores_stale_pairs() {
         assert_eq!(queued_from(&[(10, 4), (2, u32::MAX), (5, 100)]), 6 + 3);
+    }
+
+    #[test]
+    fn spill_delta_avoids_double_counting_existing_plan() {
+        assert_eq!(spill_delta(Some(4), 3, 1), (4, 0));
+        assert_eq!(spill_delta(Some(3), 5, 1), (5, 2));
+        assert_eq!(spill_delta(None, 4, 2), (4, 2));
     }
 }

@@ -280,6 +280,7 @@ pub fn start() {
         larp_gpu::on_report(report);
     }
     boost_start();
+    rec_start();
 }
 
 /// The processors the title's threads and the layer's frame threads are
@@ -743,12 +744,6 @@ fn rec_mode() -> RecMode {
     *MODE.get_or_init(|| parse_rec_mode(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
 }
 
-/// Whether `LARP_RECORD_PRIORITY` raises render/recording threads to `HIGHEST` (`2`),
-/// used by `audio.rs` to keep the XMA decoder thread at parity so audio does not cut out.
-pub(crate) fn record_priority_is_highest() -> bool {
-    rec_mode() == RecMode::Highest
-}
-
 const REC_TRAMPOLINE: usize = 0x2215ea0;
 const REC_TRAMPOLINE_BYTES: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20];
 const REC_RENDER: usize = 0x23cefb0;
@@ -756,11 +751,12 @@ const REC_RECORDER: usize = 0x43c4140;
 const REC_THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
 const REC_THREAD_PRIORITY_HIGHEST: i32 = 2;
 
-/// Thread id → 1 render, 2 recorder.
-static REC_THREADS: Mutex<Option<std::collections::HashMap<u32, u8>>> = Mutex::new(None);
+/// Thread id → `(class, entry_off)` where `class` is 1 render, 2 recorder, 0 other trampoline thread.
+static REC_THREADS: Mutex<Option<std::collections::HashMap<u32, (u8, usize)>>> = Mutex::new(None);
 static REC_SEEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static REC_RAISED: AtomicU64 = AtomicU64::new(0);
 static REC_ASKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static REC_OTHER_REPORTED: AtomicU64 = AtomicU64::new(0);
 
 fn rec_read<const N: usize>(at: usize) -> Option<[u8; N]> {
     if at == 0 {
@@ -788,8 +784,11 @@ fn rec_known(base: usize) -> bool {
 }
 
 /// Sorts a title thread at its creation, from the start it was given.
+/// When `LARP_RECORD_PRIORITY` targets a priority (`above`/`1`/`highest`),
+/// applies it immediately while the thread is still suspended.
 fn rec_created(thread: *mut c_void, start: *const c_void, parameter: *mut c_void) {
-    if rec_mode() == RecMode::Off {
+    let mode = rec_mode();
+    if mode == RecMode::Off {
         return;
     }
     let Some(base) = crate::runtime::main_image() else { return };
@@ -797,17 +796,31 @@ fn rec_created(thread: *mut c_void, start: *const c_void, parameter: *mut c_void
         return;
     }
     let Some(entry) = rec_read::<8>(parameter as usize).map(usize::from_le_bytes) else { return };
-    let class = match entry.wrapping_sub(base) {
+    let entry_off = entry.wrapping_sub(base);
+    let class = match entry_off {
         REC_RENDER => 1u8,
         REC_RECORDER => 2u8,
+        _ if mode == RecMode::Report => 0u8,
         _ => return,
     };
     let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
     if id == 0 {
         return;
     }
-    REC_SEEN[class as usize].fetch_add(1, Relaxed);
-    REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(id, class);
+    if class != 0 {
+        REC_SEEN[class as usize].fetch_add(1, Relaxed);
+        if let Some(target_prio) = mode.target_priority() {
+            let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+            if set(thread, target_prio) != 0 {
+                REC_RAISED.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    REC_THREADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(id, (class, entry_off));
 }
 
 /// The title's `SetThreadPriority`: as asked, except a render or recording
@@ -819,8 +832,29 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
         return set(thread, priority);
     }
     let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
-    let class = REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&id).copied());
-    let Some(class) = class else { return set(thread, priority) };
+    let info = REC_THREADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&id).copied());
+    let Some((class, entry_off)) = info else {
+        if mode == RecMode::Report {
+            let n = REC_OTHER_REPORTED.fetch_add(1, Relaxed) + 1;
+            if n <= 32 || n.is_power_of_two() {
+                tracing::info!(
+                    "record priority (LARP_RECORD_PRIORITY=report): the title asks priority {priority} for non-trampoline thread {id}"
+                );
+            }
+        }
+        return set(thread, priority);
+    };
+    if class == 0 {
+        if mode == RecMode::Report {
+            let n = REC_OTHER_REPORTED.fetch_add(1, Relaxed) + 1;
+            if n <= 32 || n.is_power_of_two() {
+                tracing::info!(
+                    "record priority (LARP_RECORD_PRIORITY=report): the title asks priority {priority} for thread {id} (entry title+{entry_off:#x})"
+                );
+            }
+        }
+        return set(thread, priority);
+    }
     REC_ASKED[class as usize].fetch_add(1, Relaxed);
     let target = mode.target_priority();
     let raised_to = target.filter(|&t| priority < t);
@@ -844,6 +878,41 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
         return set(thread, target_prio);
     }
     set(thread, priority)
+}
+
+/// Says `LARP_RECORD_PRIORITY`'s mode and registers its exit summary.
+fn rec_start() {
+    let mode = rec_mode();
+    if mode == RecMode::Off {
+        return;
+    }
+    tracing::info!(
+        "record priority (LARP_RECORD_PRIORITY={}): {}",
+        mode.text(),
+        match mode.target_priority() {
+            Some(REC_THREAD_PRIORITY_HIGHEST) => "render and recording threads raised to HIGHEST (2) at creation and on SetThreadPriority",
+            Some(REC_THREAD_PRIORITY_ABOVE_NORMAL) => "render and recording threads raised to ABOVE_NORMAL (1) at creation and on SetThreadPriority",
+            _ => "report only: logging all title SetThreadPriority calls (entry and priority)",
+        }
+    );
+    unsafe extern "C" {
+        fn atexit(f: extern "C" fn()) -> i32;
+    }
+    extern "C" fn at_crt_exit() {
+        let _ = std::panic::catch_unwind(|| {
+            tracing::info!(
+                "record priority (LARP_RECORD_PRIORITY={}, at exit): render seen {} (asked {}), recording seen {} (asked {}), raised {}",
+                rec_mode().text(),
+                REC_SEEN[1].load(Relaxed),
+                REC_ASKED[1].load(Relaxed),
+                REC_SEEN[2].load(Relaxed),
+                REC_ASKED[2].load(Relaxed),
+                REC_RAISED.load(Relaxed),
+            );
+        });
+    }
+    // SAFETY: registers a function of ours with the C runtime.
+    unsafe { atexit(at_crt_exit) };
 }
 
 pub(crate) fn module() -> HleModule {

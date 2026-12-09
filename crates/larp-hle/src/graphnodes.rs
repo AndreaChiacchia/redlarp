@@ -372,6 +372,13 @@ unsafe extern "C" fn wait_entered(regs: *mut Regs) {
     // the same object (graphs are 0x5b8 bytes and more).
     let (count, nodes) = unsafe { (load::<u32>(graph + 0x48), load::<u32>(graph + 0xb0)) };
     let ret_off = ret.wrapping_sub(BASE.load(Relaxed) as u64);
+    // The pools as the join begins (before any wake of ours), only when
+    // `LARP_GRAPH_NODES` is on and the join waits on nodes.
+    let pools = if ON.load(Relaxed) && count != 0 && nodes != 0 && crate::joinwake::pools_ok() {
+        crate::hookguard::guard("graph nodes (LARP_GRAPH_NODES) pool snapshot", crate::joinwake::snapshot)
+    } else {
+        0
+    };
     if crate::joinwake::active() {
         crate::joinwake::entered(graph, ret_off, count, nodes, t);
     }
@@ -379,12 +386,6 @@ unsafe extern "C" fn wait_entered(regs: *mut Regs) {
         return;
     }
     crate::hookguard::guard("graph nodes (LARP_GRAPH_NODES) at WaitAndReset", || {
-        // The pools as the join begins, only for a join that waits on nodes.
-        let pools = if count != 0 && nodes != 0 && crate::joinwake::pools_ok() {
-            crate::joinwake::snapshot()
-        } else {
-            0
-        };
         if ret_off.wrapping_sub(5) == FRAME_LONG_SITE {
             SKIPPED_SITE.fetch_add(1, Relaxed);
             return;
