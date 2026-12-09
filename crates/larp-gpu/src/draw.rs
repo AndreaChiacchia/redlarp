@@ -4105,31 +4105,31 @@ impl State {
                         })
                     })
                     .collect();
+                // A worker's panic is the pass's, as on one thread: a chunk
+                // left out would give the slots after it another's picks.
                 handles
                     .into_iter()
-                    .map(|h| h.join().unwrap_or_default())
+                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                     .collect()
             });
-            for (n, (&index, now)) in slots[..parallel_end]
-                .iter()
-                .zip(results.iter_mut().flat_map(|v| v.drain(..)))
-                .enumerate()
-            {
+            debug_assert_eq!(results.iter().map(Vec::len).sum::<usize>(), parallel_end);
+            // The device asked once after the workers: which of their views
+            // removed it cannot be told apart, so the range is said.
+            if alive && let Some(why) = crate::descriptor::host::device_removed() {
+                alive = false;
+                GONE.store(true, Ordering::Relaxed);
+                tracing::error!(
+                    why,
+                    first = slots.first().copied(),
+                    last = slots[..parallel_end].last().copied(),
+                    views = parallel_end,
+                    "host device: removed while buffer views of the heap were made in parallel \
+                     (LARP_PARALLEL_BUFSLOTS=0 names the view)"
+                );
+                crate::host::log_removal_context();
+            }
+            for (&index, now) in slots[..parallel_end].iter().zip(results.iter_mut().flat_map(|v| v.drain(..))) {
                 let _before = picks.take(index);
-                if alive
-                    && n % 64 == 63
-                    && let Some(why) = crate::descriptor::host::device_removed()
-                {
-                    alive = false;
-                    GONE.store(true, Ordering::Relaxed);
-                    let last: Vec<String> = slots[n - 63..=n]
-                        .iter()
-                        .filter_map(|&i| crate::descriptor::view(heap.handle(i)?).map(|v| format!("{i}: {v:?}")))
-                        .map(|s| s.chars().take(200).collect())
-                        .collect();
-                    tracing::error!(why, slot = index, "host device: removed while buffer views of the heap were made; one of: {last:#?}");
-                    crate::host::log_removal_context();
-                }
                 if let Some(now) = now {
                     picks.put(index, now);
                 }
