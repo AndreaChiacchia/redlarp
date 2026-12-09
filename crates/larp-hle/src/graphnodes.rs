@@ -372,22 +372,27 @@ unsafe extern "C" fn wait_entered(regs: *mut Regs) {
     // the same object (graphs are 0x5b8 bytes and more).
     let (count, nodes) = unsafe { (load::<u32>(graph + 0x48), load::<u32>(graph + 0xb0)) };
     let ret_off = ret.wrapping_sub(BASE.load(Relaxed) as u64);
-    // The pools as the join begins (before any wake of ours), only for a
-    // join that waits on nodes.
-    let pools = if count != 0 && nodes != 0 && crate::joinwake::pools_ok() { crate::joinwake::snapshot() } else { 0 };
     if crate::joinwake::active() {
         crate::joinwake::entered(graph, ret_off, count, nodes, t);
     }
     if !ON.load(Relaxed) {
         return;
     }
-    if ret_off.wrapping_sub(5) == FRAME_LONG_SITE {
-        SKIPPED_SITE.fetch_add(1, Relaxed);
-        return;
-    }
-    if let Some(ring) = ring() {
-        ring.push([K_ENTER | u64::from(count != 0) << 8, t, pools, graph, ret, u64::from(count) | u64::from(nodes) << 32]);
-    }
+    crate::hookguard::guard("graph nodes (LARP_GRAPH_NODES) at WaitAndReset", || {
+        // The pools as the join begins, only for a join that waits on nodes.
+        let pools = if count != 0 && nodes != 0 && crate::joinwake::pools_ok() {
+            crate::joinwake::snapshot()
+        } else {
+            0
+        };
+        if ret_off.wrapping_sub(5) == FRAME_LONG_SITE {
+            SKIPPED_SITE.fetch_add(1, Relaxed);
+            return;
+        }
+        if let Some(ring) = ring() {
+            ring.push([K_ENTER | u64::from(count != 0) << 8, t, pools, graph, ret, u64::from(count) | u64::from(nodes) << 32]);
+        }
+    });
 }
 
 unsafe extern "C" fn launch_entered(regs: *mut Regs) {
@@ -397,9 +402,11 @@ unsafe extern "C" fn launch_entered(regs: *mut Regs) {
     let t = tsc();
     // SAFETY: `callhook`'s saved registers.
     let (graph, ret) = unsafe { ((*regs).rcx, (*regs).ret) };
-    if let Some(ring) = ring() {
-        ring.push([K_LAUNCH, t, 0, graph, ret, 0]);
-    }
+    crate::hookguard::guard("graph nodes (LARP_GRAPH_NODES) at Launch", || {
+        if let Some(ring) = ring() {
+            ring.push([K_LAUNCH, t, 0, graph, ret, 0]);
+        }
+    });
 }
 
 unsafe extern "C" fn done_entered(regs: *mut Regs) {
@@ -414,23 +421,25 @@ unsafe extern "C" fn done_entered(regs: *mut Regs) {
     }
     let t = tsc();
     let base = BASE.load(Relaxed) as u64;
-    let (path, work_fn, work_t0, extra) = if ret.wrapping_sub(base) == DONE_FROM_RUNNER {
-        let (f, t0, t1, g) = LAST_NODE.try_with(Cell::get).unwrap_or((0, 0, 0, 0));
-        if g == graph { (P_NODE, f, t0, t1) } else { (P_OTHER, 0, 0, 0) }
-    } else {
-        let (job, jt0) = CUR_JOB.try_with(Cell::get).unwrap_or((0, 0));
-        if job == 0 {
-            (P_OTHER, 0, 0, ret)
+    crate::hookguard::guard("graph nodes (LARP_GRAPH_NODES) at NodeDone", || {
+        let (path, work_fn, work_t0, extra) = if ret.wrapping_sub(base) == DONE_FROM_RUNNER {
+            let (f, t0, t1, g) = LAST_NODE.try_with(Cell::get).unwrap_or((0, 0, 0, 0));
+            if g == graph { (P_NODE, f, t0, t1) } else { (P_OTHER, 0, 0, 0) }
         } else {
-            // SAFETY: the job this worker runs now (title memory).
-            let jf: u64 = unsafe { load(job) };
-            (P_CHILD_UNKNOWN, parent_of(job, jf, graph, base), jt0, jf)
+            let (job, jt0) = CUR_JOB.try_with(Cell::get).unwrap_or((0, 0));
+            if job == 0 {
+                (P_OTHER, 0, 0, ret)
+            } else {
+                // SAFETY: the job this worker runs now (title memory).
+                let jf: u64 = unsafe { load(job) };
+                (P_CHILD_UNKNOWN, parent_of(job, jf, graph, base), jt0, jf)
+            }
+        };
+        let path = if path == P_CHILD_UNKNOWN && work_fn != 0 { P_CHILD } else { path };
+        if let Some(ring) = ring() {
+            ring.push([K_DONE | cpu() << 8 | path << 16 | pool() << 24, t, work_t0, graph, work_fn, extra]);
         }
-    };
-    let path = if path == P_CHILD_UNKNOWN && work_fn != 0 { P_CHILD } else { path };
-    if let Some(ring) = ring() {
-        ring.push([K_DONE | cpu() << 8 | path << 16 | pool() << 24, t, work_t0, graph, work_fn, extra]);
-    }
+    });
 }
 
 /// The function of the node a child job belongs to, if the job's runner

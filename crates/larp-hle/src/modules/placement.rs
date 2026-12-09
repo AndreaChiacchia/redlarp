@@ -399,26 +399,18 @@ pub extern "system" fn CreateThread(
     id: *mut u32,
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
-    if bound_to().is_none() {
-        if rec_mode() == RecMode::Off {
-            return create(attributes, stack, start, parameter, flags, id);
-        }
-        let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
-        if thread.is_null() {
-            return thread;
-        }
-        rec_created(thread, start, parameter);
-        if flags & CREATE_SUSPENDED == 0 {
-            host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
-        }
-        return thread;
+    let bind_mask = bound_to();
+    if bind_mask.is_none() && rec_mode() == RecMode::Off {
+        return create(attributes, stack, start, parameter, flags, id);
     }
     let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
     if thread.is_null() {
         return thread;
     }
     rec_created(thread, start, parameter);
-    bind(thread, Side::Title);
+    if bind_mask.is_some() {
+        bind(thread, Side::Title);
+    }
     if flags & CREATE_SUSPENDED == 0 {
         host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
     }
@@ -634,7 +626,7 @@ pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i3
         let id = host!("kernel32.dll", "GetProcessId": extern "system" fn(*mut c_void) -> u32)(process);
         id != 0 && id == host!("kernel32.dll", "GetCurrentProcessId": extern "system" fn() -> u32)()
     };
-    if disable != 0 && mode == Boost::Keep {
+    if disable != 0 && own && mode == Boost::Keep {
         BOOST_CALLS[2].fetch_add(1, Relaxed);
         tracing::info!(
             disable,
@@ -735,10 +727,14 @@ impl RecMode {
 
 fn parse_rec_mode(value: Option<&str>) -> RecMode {
     match value.map(str::trim) {
+        None | Some("") | Some("0") => RecMode::Off,
         Some("report") => RecMode::Report,
         Some("above") => RecMode::Above,
         Some("1") | Some("highest") => RecMode::Highest,
-        _ => RecMode::Off,
+        Some(other) => {
+            tracing::warn!("record priority: LARP_RECORD_PRIORITY={other} is not report, above, 1, or highest; off");
+            RecMode::Off
+        }
     }
 }
 
