@@ -63,8 +63,8 @@ branches convergem e basta uma.
    upstream ganha uma branch nova. Push forçado só em `pr/*`, com
    `--force-with-lease`.
 6. **A base da build só muda numa tag `-amd` nova.** Entre uma tag e a
-   seguinte, a `amd-<versão>` fica congelada (hoje `amd-1.1.12-amd`, sobre a
-   `v1.1.12-amd`), mesmo que a `amd-test` ou a `main` andem. Cada sincronização
+   seguinte, a `amd-<versão>` fica congelada (hoje `amd-1.3.0`, sobre a
+   `release/amd-v1.3.0` @ `5abf5e33`), mesmo que a `amd-test` ou a `main` andem. Cada sincronização
    recompila os shaders do zero e muda a base dos testes no jogo; com a base
    fixa, um A/B compara só o que mudamos. Exceções:
    - um commit do upstream que corrige algo que atrapalha os testes entra
@@ -76,6 +76,22 @@ branches convergem e basta uma.
    PRs de terceiros para teste ficam numa `amd-<versão>-prs` em cima da base
    congelada; a versão nova de um PR entra quando quisermos, e um PR que o
    upstream absorver só sai da lista na próxima tag.
+
+   Desde a v1.3.0 o upstream pode lançar um release único (NVIDIA, AMD e
+   Linux) sem tag `-amd`. Nesse caso a base é o commit de que o zip AMD foi
+   feito, que as notas do release dão (`release/amd-v1.3.0` @ `5abf5e33`
+   na v1.3.0), com um ref local no lugar da tag:
+
+   ```sh
+   git update-ref refs/remotes/origin/tag-v1.3.0-amd 5abf5e33
+   SYNC_MAIN=0 UPSTREAM_AMD=tag-v1.3.0-amd bash tools/sync-upstream.sh
+   ```
+
+   Para enxugar a pilha numa versão nova, reverta os commits que saem numa
+   cópia da branch anterior (`amd-<versão>-slim`) antes do sync: o script
+   descarta cada par commit + revert. Um PR que o upstream absorveu com outro
+   título (por exemplo `... (supersedes #665) (#3196)`) não é detectado e
+   sai do mesmo jeito.
 
 ## A cada versão nova do upstream
 
