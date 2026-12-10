@@ -2346,7 +2346,7 @@ fn same_but_place(old_key: &[u32; 14], old: &[u32; 10], new_key: &[u32; 14], new
 /// registry when there is none. So a change of the registry comes either
 /// before the judgement, which sees it, or after the note, and finds the
 /// slot: an exchange of a mip handle's texture ([`handle_shows`],
-/// [`handle_sent`]) makes it again ([`slots_showing`]), and a release lets
+/// [`handle_sent`]) makes it again ([`mip_slots_to_remake`]), and a release lets
 /// it linger on the texture ([`release`]), both under the lock over the
 /// made keys (`crate::descriptor::host` `HostHeap::remake`,
 /// `HostHeap::unmake_shown`), which the making holds until the slot is
@@ -2995,13 +2995,45 @@ pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
     }
 }
 
-/// Title slots showing this handle and creation views that first get a
-/// texture at this drain. Creation views use the current record's mirror
-/// path in case the title has rewritten the slot since the null mirror.
-pub(crate) fn mip_slots_to_remake(handle: u64) -> (Vec<u64>, BTreeSet<u64>) {
+/// Collects every distinct title slot showing a texture at any of `addresses`,
+/// preserving first-seen order without repeating duplicate addresses or slots.
+fn collect_slots_showing<T>(
+    addresses: &[u64],
+    by_address: &BTreeMap<u64, Vec<(u64, T)>>,
+) -> Vec<u64> {
+    let mut seen_addrs = crate::host::FastSet::default();
+    let mut seen_slots = crate::host::FastSet::default();
+    let mut out = Vec::new();
+    for &address in addresses {
+        if !seen_addrs.insert(address) {
+            continue;
+        }
+        if let Some(entries) = by_address.get(&address) {
+            for &(slot, _) in entries {
+                if seen_slots.insert(slot) {
+                    out.push(slot);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Title slots showing any of `handles` and creation views that first get a
+/// texture at this drain, gathered under one registry lock (each slot once,
+/// in first-seen order). Creation views use the current record's mirror path
+/// in case the title has rewritten the slot since the null mirror.
+pub(crate) fn mip_slots_to_remake(handles: &[u64]) -> (Vec<u64>, BTreeSet<u64>) {
+    if handles.is_empty() {
+        return (Vec::new(), BTreeSet::new());
+    }
     with_registry(|r| {
-        let shown = r.by_address.get(&handle).map(|v| v.iter().map(|(h, _)| *h).collect()).unwrap_or_default();
-        (shown, r.take_creation_slots(handle))
+        let shown = collect_slots_showing(handles, &r.by_address);
+        let mut creation = BTreeSet::new();
+        for &handle in handles {
+            creation.append(&mut r.take_creation_slots(handle));
+        }
+        (shown, creation)
     })
 }
 
@@ -5510,5 +5542,26 @@ mod early_tests {
         assert_eq!(maker.join().unwrap(), MadeEarly::Made);
         assert_eq!(drain.join().unwrap(), Some(5), "the drain took the one made early");
         assert_eq!(makings.load(Relaxed), 1, "made once");
+    }
+}
+
+#[cfg(test)]
+mod slots_showing_batch_tests {
+    use std::collections::BTreeMap;
+
+    use super::collect_slots_showing;
+
+    #[test]
+    fn collects_distinct_slots_across_addresses_and_skips_duplicates() {
+        let mut by_address: BTreeMap<u64, Vec<(u64, ())>> = BTreeMap::new();
+        by_address.insert(0x1000, vec![(11, ()), (12, ())]);
+        by_address.insert(0x2000, vec![(12, ()), (13, ())]);
+        by_address.insert(0x3000, vec![(14, ())]);
+
+        // Duplicate address 0x1000 and shared slot 12 are each emitted once,
+        // preserving first-seen order; missing address 0x9999 is ignored.
+        let slots = collect_slots_showing(&[0x1000, 0x9999, 0x2000, 0x1000], &by_address);
+        assert_eq!(slots, vec![11, 12, 13]);
+        assert!(collect_slots_showing(&[], &by_address).is_empty());
     }
 }
