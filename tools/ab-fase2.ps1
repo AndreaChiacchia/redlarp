@@ -119,7 +119,7 @@ if (Test-Path $ini) {
     }
 }
 
-# Ambiente base identico ao bin\launch.ps1 (inclui DSTORAGE_WORKERS=4).
+# Ambiente base identico ao bin\launch.ps1.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
@@ -131,7 +131,6 @@ $env:LARP_PROMPTS = 'auto'
 $env:LARP_TRAINER = '1'
 $env:LARP_CPU_REPORT = '1'
 $env:LARP_WORLD_MENU = '1'
-$env:LARP_DSTORAGE_WORKERS = '4'
 if ($opt['fsr_fg_version'] -ne 'default') { $env:LARP_FSR_FG_VERSION = $opt['fsr_fg_version'] }
 
 function Set-Phase2([string]$rec, [string]$xma) {
