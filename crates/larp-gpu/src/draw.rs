@@ -8577,9 +8577,12 @@ mod tests {
     }
 
     #[test]
-    fn with_host_signature_returns_none_without_host_device() {
-        assert!(!has_host_signature(0, 16));
-        assert!(with_host_signature(0, 16, |_| ()).is_none());
+    fn with_host_signature_follows_the_host_device() {
+        // On a machine with a GPU the host device is made here and the
+        // signature with it; on one without, neither is.
+        let device = crate::host::host().is_some();
+        assert_eq!(has_host_signature(0, 16), device);
+        assert_eq!(with_host_signature(0, 16, |_| ()).is_some(), device);
     }
 }
 
