@@ -11,8 +11,14 @@
 //! - a number (`-1.5`, `0.5`): that offset.
 //!
 //! The offset is added to the title's incoming `desc.MipLODBias` (so it stacks
-//! on top of any in-game `manual_mip_bias` or title upscaler bias already
-//! written into the descriptor) and the sum is clamped to the D3D12 range.
+//! on top of any in-game `manual_mip_bias`) and the sum is clamped to the
+//! D3D12 range. A console sampler can carry the title's own upscaler bias
+//! (`MipLODBiasSecondary`, word 12, which `crate::sampler::console` adds to
+//! the host's bias): `auto` and `auto-soft` aim at the guide's total, so on
+//! such a sampler they add only what the title's falls short of it (the
+//! title writes `log2(ratio) - 1` itself: `auto` adds nothing, `auto-soft`
+//! takes one level back), never the guide's bias a second time. A number is
+//! an offset the player asked for and always adds.
 //! Kept as the title made them: comparison samplers, minimum and maximum
 //! reduction samplers, samplers whose LOD range is flat (no mip filter, or
 //! `min_lod >= max_lod`), and point samplers (point minification and
@@ -116,6 +122,19 @@ pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
     }
 }
 
+/// [`offset`] on a sampler on which the title has put `title` of an
+/// upscaler's bias already: `auto` and `auto-soft` add only the rest (with
+/// an upscaler on); a number and off as [`offset`].
+pub(crate) fn offset_over(mode: Mode, ratio: Option<f32>, title: f32) -> f32 {
+    let v = offset(mode, ratio);
+    let upscaling = ratio.is_some_and(|r| r.is_finite() && r > 0.0);
+    let title = if title.is_finite() { title } else { 0.0 };
+    match mode {
+        Mode::Auto | Mode::AutoSoft if upscaling => (v - title).clamp(-MAX_OFFSET, MAX_OFFSET),
+        _ => v,
+    }
+}
+
 /// What became of one sampler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
@@ -207,12 +226,22 @@ fn stats() -> &'static Mutex<Stats> {
 /// The sampler the title made, with the switch's offset on its bias. Off (the
 /// default): `desc` as it came, at the cost of one `OnceLock` read.
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    adjust_over(desc, 0.0)
+}
+
+/// [`adjust`] for a console sampler, whose bias holds the title's own
+/// upscaler bias (`crate::sampler::upscaler_bias`): see [`offset_over`].
+pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
+    adjust_over(crate::sampler::console(words), crate::sampler::upscaler_bias(words))
+}
+
+fn adjust_over(desc: D3D12_SAMPLER_DESC, title: f32) -> D3D12_SAMPLER_DESC {
     let mode = mode();
     if mode == Mode::Off {
         return desc;
     }
     let ratio = render_ratio();
-    let (out, verdict) = apply(desc, offset(mode, ratio));
+    let (out, verdict) = apply(desc, offset_over(mode, ratio, title));
     if SUMMARISED.load(Relaxed) {
         return out;
     }
@@ -281,6 +310,31 @@ mod tests {
         assert_eq!(offset(Mode::Offset(0.5), None), 0.5);
         assert_eq!(offset(Mode::Offset(f32::NAN), None), 0.0);
         assert_eq!(offset(Mode::Off, r(720.0, 1080.0)), 0.0);
+    }
+
+    #[test]
+    fn auto_adds_only_what_the_titles_upscaler_bias_falls_short_of() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let two_thirds = Some(720.0f32 / 1080.0);
+        let half = Some(0.5f32);
+        // The title wrote the guide's bias itself: `auto` adds nothing more.
+        assert!(close(offset_over(Mode::Auto, two_thirds, -1.585), 0.0));
+        assert!(close(offset_over(Mode::Auto, half, -2.0), 0.0));
+        // `auto-soft` takes back the level the title went past its bound.
+        assert!(close(offset_over(Mode::AutoSoft, two_thirds, -1.585), 1.0));
+        // A sampler without the title's bias gets the whole of it, as before.
+        assert!(close(offset_over(Mode::Auto, half, 0.0), -2.0));
+        // Upscaler off: nothing, whatever the title left in the word.
+        assert_eq!(offset_over(Mode::Auto, None, -2.0), 0.0);
+        // A number is the player's and always adds; a word that is no number is none.
+        assert_eq!(offset_over(Mode::Offset(-0.5), half, -2.0), -0.5);
+        assert!(close(offset_over(Mode::Auto, half, f32::NAN), -2.0));
+        // End to end: the title's -2 at half and `auto` give -2 in all, not -4.
+        let mut words = [0u32; 27];
+        (words[1], words[2], words[3], words[10], words[12]) = (1, 1, 2, 1000.0f32.to_bits(), (-2.0f32).to_bits());
+        let title = crate::sampler::upscaler_bias(&words);
+        let (d, _) = apply(crate::sampler::console(&words), offset_over(Mode::Auto, half, title));
+        assert_eq!(d.MipLODBias, -2.0);
     }
 
     #[test]

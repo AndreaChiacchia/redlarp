@@ -90,11 +90,26 @@ impl Fields {
 /// as the render size would sample it, not the output's, and the upscaler
 /// has a level or two less to work with.
 fn level_bias(first: f32, second: f32) -> f32 {
-    /// `LOD_BIAS_SEC`'s range: six bits, four of them fraction.
-    const SECOND: (f32, f32) = (-2.0, 31.0 / 16.0);
     let number = |v: f32| if v.is_finite() { v } else { 0.0 };
-    let sum = number(first) + number(second).clamp(SECOND.0, SECOND.1);
+    let sum = number(first) + secondary(second);
     sum.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+}
+
+/// The secondary bias as the hardware takes it: within `LOD_BIAS_SEC`'s
+/// range (six bits, four of them fraction); a word that is no number, none.
+fn secondary(second: f32) -> f32 {
+    const SECOND: (f32, f32) = (-2.0, 31.0 / 16.0);
+    if second.is_finite() {
+        second.clamp(SECOND.0, SECOND.1)
+    } else {
+        0.0
+    }
+}
+
+/// The part of [`console`]'s bias that is the title's upscaler bias (word 12,
+/// as [`level_bias`] adds it), for `crate::mip_bias` not to add it again.
+pub(crate) fn upscaler_bias(words: &[u32; 27]) -> f32 {
+    secondary(f32::from_bits(words[12]))
 }
 
 /// The console's sampler description (27 words): flags, magnification,
