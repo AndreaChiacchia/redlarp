@@ -1151,4 +1151,16 @@ mod tests {
         }
         rows.clear();
     }
+
+    #[test]
+    fn ssr_pre_passes_and_idle_lds_hashes_match_expected_rules() {
+        for h in [0x7168_dd78_1ca7_efb9, 0xd2b1_69b8_2f67_ec5b] {
+            assert_eq!(rule_of(h), Some(Rule::WaveWide), "{h:#018x} should carry Rule::WaveWide");
+            assert!(idle_lds_reads_of(h), "{h:#018x} should remain in IDLE_LDS_READS");
+        }
+        for h in [0xcbf9_b65f_2249_ba96, 0xbad0_1f53_f532_48e5, 0x3499_2f2b_65a7_89a5, 0x6735_3810_417f_6c19] {
+            assert!(idle_lds_reads_of(h), "{h:#018x} should be in IDLE_LDS_READS");
+        }
+        assert_eq!(lowering_of(0x6735_3810_417f_6c19).uint_buffer, Some((4, 480)));
+    }
 }
