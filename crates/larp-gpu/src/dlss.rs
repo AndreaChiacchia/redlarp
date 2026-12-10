@@ -1099,6 +1099,16 @@ fn clear_cached_feature() {
     drop(old);
 }
 
+/// Whether a feature made with NGX creation flags `made` serves a dispatch
+/// that asks for `wanted`: the same flags, except that one made to find the
+/// exposure itself serves a dispatch that brings its own exposure too (as
+/// before the reset cache: a title whose exposure texture comes and goes
+/// does not make the feature anew, a second's stall, at each change).
+fn flags_serve(made: i32, wanted: i32) -> bool {
+    made & !DLSS_AUTO_EXPOSURE == wanted & !DLSS_AUTO_EXPOSURE
+        && (made & DLSS_AUTO_EXPOSURE != 0 || wanted & DLSS_AUTO_EXPOSURE == 0)
+}
+
 fn ngx_create_flags(ctx_flags: u32, auto_exposure: bool) -> i32 {
     let mut flags = 0;
     if ctx_flags & FFX_HDR != 0 {
@@ -1725,7 +1735,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 f.output == upscale
                     && render[0] <= f.render[0]
                     && render[1] <= f.render[1]
-                    && f.ngx_flags == wanted_flags
+                    && flags_serve(f.ngx_flags, wanted_flags)
                     && f.preset == ngx.preset
             };
             let asked = (wanted_render, upscale, auto_exposure);
@@ -1869,6 +1879,17 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_feature_finding_the_exposure_serves_one_given_it_but_not_the_reverse() {
+        use super::{DLSS_AUTO_EXPOSURE, DLSS_IS_HDR, flags_serve};
+        let auto = DLSS_IS_HDR | DLSS_AUTO_EXPOSURE;
+        assert!(flags_serve(DLSS_IS_HDR, DLSS_IS_HDR));
+        assert!(flags_serve(auto, DLSS_IS_HDR));
+        assert!(flags_serve(auto, auto));
+        assert!(!flags_serve(DLSS_IS_HDR, auto));
+        assert!(!flags_serve(auto, DLSS_AUTO_EXPOSURE));
+    }
+
     use super::{History, parse_negate_jitter, parse_preset};
 
     const NGX_SUCCESS: u32 = 1;
