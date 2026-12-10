@@ -191,10 +191,14 @@ struct Runtime {
 /// 1-slot reusable FidelityFX upscaler runtime cache across frame resets.
 static CACHED_RUNTIME: Mutex<Option<Arc<Runtime>>> = Mutex::new(None);
 
-/// Frees any cached FidelityFX upscaler runtime (e.g. when switching to DLSS).
-pub(crate) fn clear_cache() {
+/// Frees any cached FidelityFX upscaler runtime (e.g. when switching to DLSS,
+/// or under over-budget reclaim); whether one was there. It is only ever one
+/// the title's context let go of.
+pub(crate) fn clear_cache() -> bool {
     let old = CACHED_RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let had = old.is_some();
     drop(old);
+    had
 }
 
 // SAFETY: the runtime's handle, used under its lock.

@@ -1330,15 +1330,20 @@ fn reclaim_over_budget(now: u64, force: bool) {
     let (heaps_n, heaps_b) = crate::heaps::trim_empty();
     let scratch = trim_spare_chunks();
     let snap = crate::shadow::trim_snapshot_pool() as u64;
-    if mips + heaps_b + scratch + snap > 0 {
+    // The upscalers' reset caches hold a context the title let go of (a
+    // DLSS feature or a FidelityFX runtime, sized by the screen) until the
+    // title makes one again, which it may never do (upscaling turned off).
+    let upscaler = [crate::dlss::clear_cached_feature(), crate::fsr::clear_cache()].contains(&true);
+    if mips + heaps_b + scratch + snap > 0 || upscaler {
         tracing::info!(
-            "card memory: over-budget reclaim freed {} MB (kept mips {} MB, empty heaps {} / {} MB, scratch {} MB, snapshots {} MB); used {} / budget {} MB",
+            "card memory: over-budget reclaim freed {} MB (kept mips {} MB, empty heaps {} / {} MB, scratch {} MB, snapshots {} MB){}; used {} / budget {} MB",
             (mips + heaps_b + scratch + snap) >> 20,
             mips >> 20,
             heaps_n,
             heaps_b >> 20,
             scratch >> 20,
             snap >> 20,
+            if upscaler { ", and the upscaler context kept for a reset" } else { "" },
             f.used >> 20,
             f.budget >> 20,
         );

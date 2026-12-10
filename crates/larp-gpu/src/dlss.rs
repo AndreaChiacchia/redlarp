@@ -1094,9 +1094,13 @@ struct Feature {
 /// synchronous NGX recreation stalls on settings changes and title resets.
 static CACHED_FEATURE: Mutex<Option<Arc<Feature>>> = Mutex::new(None);
 
-fn clear_cached_feature() {
+/// Lets the cached feature go; whether one was there. It is only ever one
+/// the title's context let go of, so nothing still to run uses it.
+pub(crate) fn clear_cached_feature() -> bool {
     let old = CACHED_FEATURE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let had = old.is_some();
     drop(old);
+    had
 }
 
 /// Whether a feature made with NGX creation flags `made` serves a dispatch
@@ -1302,13 +1306,13 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     let (fsr, code) = match upscaler {
         FSR | DITTO => {
             // Free any cached DLSS feature immediately when switching to FSR/Ditto.
-            clear_cached_feature();
+            let _ = clear_cached_feature();
             let library = if upscaler == DITTO { crate::ffx::Library::Ditto } else { crate::ffx::Library::Amd };
             let (fsr, code) = crate::fsr::create(library, desc);
             (Some(fsr), code)
         }
         _ => {
-            crate::fsr::clear_cache();
+            let _ = crate::fsr::clear_cache();
             (None, FFX_OK)
         }
     };
