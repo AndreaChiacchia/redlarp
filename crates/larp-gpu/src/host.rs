@@ -11574,7 +11574,13 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
+        // (One set per thread, kept between submissions: no allocation each time; from jaxe's `DRAW_FAST`.)
+        thread_local! {
+            static SENT_OBJECTS: std::cell::Cell<std::collections::HashSet<usize>> =
+                std::cell::Cell::new(std::collections::HashSet::new());
+        }
+        let mut sent_objects = SENT_OBJECTS.take();
+        sent_objects.clear();
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
             // barriers, in the order of submission.
@@ -11582,7 +11588,7 @@ impl Host {
             crate::barriers::submitted(l);
             let used = l.take_open_uses();
             for object in used.iter().filter(|o| o.in_class()) {
-                if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
+                if !sent_objects.insert(std::sync::Arc::as_ptr(object) as usize) {
                     continue;
                 }
                 crate::bufobj::lock_event(object);
@@ -11595,6 +11601,8 @@ impl Host {
                 crate::bufobj::submitting(used);
             }
         }
+        sent_objects.clear();
+        SENT_OBJECTS.set(sent_objects);
         #[cfg(feature = "diagnostics")]
         crate::bufobj::check::sweep();
         // Taken buffers' and buffer objects' bytes
