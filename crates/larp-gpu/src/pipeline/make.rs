@@ -2616,32 +2616,42 @@ const AMD_MESH_RX9000: &str = "06a8af4c912176a2";
 /// The other mesh program such records stopped at (also the hospital scene's crash, 0x887A0005).
 const AMD_MESH_ASKED: &str = "4cc64e0e379e2541";
 /// The draw a card hung at in a story mission's dive (two players' crash logs stopped at it); with it left out the
-/// dive played to its end.
+/// dive played to its end. Not in `default` here while its cause is handled: its pixel shader's crash is a
+/// non-scalar view-heap index that `amdxc64` miscompiles, which this build scalarizes on AMD
+/// (`LARP_HEAP_FIRST_LANE`, on by default; jaxe has no such pass, so it had to leave the draw out). `default`
+/// names it again when that pass is off, and named in `LARP_AMD_LEAVE_OUT` it is left out as before.
 const AMD_DIVE: &str = "d36148c34da53e8c";
+
+/// The programs `default` names: the two mesh programs, whose cause nothing in this build reaches, and
+/// [`AMD_DIVE`] when `first_lane` (the heap-index scalarization) is off.
+fn amd_default(first_lane: bool) -> Vec<String> {
+    let mut list = vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned()];
+    if !first_lane {
+        list.push(AMD_DIVE.to_owned());
+    }
+    list
+}
 
 /// The programs `LARP_AMD_LEAVE_OUT` leaves out on an AMD card (ported from jaxe, GPL-3.0-or-later; its players'
 /// crash logs: of the device removals that named the command the card stopped at, 7 of 10 stopped at one of these,
-/// on RX 7600 XT, RX 9070 and RX 9070 XT cards alike): unset or `default`, all three; `off` (or `0`, `none`), none;
-/// else a list of `default` and 16-digit hashes. A list without `default` replaces it.
-fn amd_leave_out_list(value: Option<&str>) -> Vec<String> {
+/// on RX 7600 XT, RX 9070 and RX 9070 XT cards alike): unset or `default`, [`amd_default`]; `off` (or `0`, `none`),
+/// none; else a list of `default` and hashes read as `LARP_LEAVE_OUT` reads them (an optional `0x`), such as
+/// [`AMD_DIVE`]. A list without `default` replaces it. Also returns the entries that are neither.
+fn amd_leave_out_list(value: Option<&str>, first_lane: bool) -> (Vec<String>, Vec<String>) {
     let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
     if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let mut list: Vec<String> = Vec::new();
-    for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
-        let adds: Vec<String> = match token.as_str() {
-            "default" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned(), AMD_DIVE.to_owned()],
-            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
-            _ => continue,
-        };
-        for add in adds {
-            if !list.contains(&add) {
-                list.push(add);
-            }
+    let (named, other): (Vec<&str>, Vec<&str>) =
+        value.split(',').partition(|t| t.trim().eq_ignore_ascii_case("default"));
+    let mut list = if named.is_empty() { Vec::new() } else { amd_default(first_lane) };
+    let (hashes, invalid) = parse_leave_out(Some(&other.join(",")));
+    for hash in hashes {
+        if !list.contains(&hash) {
+            list.push(hash);
         }
     }
-    list
+    (list, invalid)
 }
 
 /// [`amd_leave_out_list`] for this host: none on a card that is not AMD's.
@@ -2653,7 +2663,13 @@ fn amd_leave_out() -> &'static [String] {
         if !host.is_amd() {
             return Vec::new();
         }
-        let list = amd_leave_out_list(std::env::var("LARP_AMD_LEAVE_OUT").ok().as_deref());
+        let (list, invalid) = amd_leave_out_list(
+            std::env::var("LARP_AMD_LEAVE_OUT").ok().as_deref(),
+            larp_shader::emit::heap_first_lane_enabled(),
+        );
+        if !invalid.is_empty() {
+            tracing::warn!(invalid = ?invalid, valid = list.len(), "LARP_AMD_LEAVE_OUT ignored invalid entries");
+        }
         if !list.is_empty() {
             tracing::info!(
                 programs = ?list,
@@ -4174,16 +4190,31 @@ mod leave_out_tests {
 
 #[cfg(test)]
 mod amd_leave_out_tests {
-    use super::amd_leave_out_list;
+    use super::{amd_leave_out_list, AMD_DIVE, AMD_MESH_ASKED, AMD_MESH_RX9000};
+
+    fn hashes(value: Option<&str>) -> Vec<String> {
+        amd_leave_out_list(value, true).0
+    }
 
     #[test]
     fn default_off_and_lists() {
-        assert_eq!(amd_leave_out_list(None).len(), 3);
-        assert_eq!(amd_leave_out_list(Some("default")).len(), 3);
-        assert!(amd_leave_out_list(Some("off")).is_empty());
-        assert!(amd_leave_out_list(Some("0")).is_empty());
-        assert_eq!(amd_leave_out_list(Some("0123456789abcdef")), vec!["0123456789abcdef".to_owned()]);
-        assert_eq!(amd_leave_out_list(Some("default,0123456789ABCDEF")).len(), 4);
-        assert!(amd_leave_out_list(Some("junk")).is_empty());
+        let default = vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned()];
+        assert_eq!(hashes(None), default);
+        assert_eq!(hashes(Some(" DEFAULT ")), default);
+        assert!(!hashes(None).contains(&AMD_DIVE.to_owned()));
+        assert!(hashes(Some("off")).is_empty());
+        assert!(hashes(Some("0")).is_empty());
+        assert_eq!(hashes(Some("0123456789abcdef")), vec!["0123456789abcdef".to_owned()]);
+        assert_eq!(hashes(Some("0x0123456789ABCDEF")), vec!["0123456789abcdef".to_owned()]);
+        assert_eq!(hashes(Some("default,d36148c34da53e8c")).len(), 3);
+        assert_eq!(hashes(Some("default,06a8af4c912176a2")), default);
+        assert_eq!(amd_leave_out_list(Some("junk"), true), (Vec::new(), vec!["junk".to_owned()]));
+    }
+
+    #[test]
+    fn the_dive_is_left_out_again_without_the_heap_index_pass() {
+        assert_eq!(amd_leave_out_list(None, false).0.len(), 3);
+        assert!(amd_leave_out_list(None, false).0.contains(&AMD_DIVE.to_owned()));
+        assert!(amd_leave_out_list(Some("off"), false).0.is_empty());
     }
 }
