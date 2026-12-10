@@ -1343,7 +1343,7 @@ impl HostHeap {
         let Some(slot) = self.made.get(index as usize) else {
             return;
         };
-        let key = slot.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let key = slot.swap(0, std::sync::atomic::Ordering::Release);
         if key == 0 {
             return;
         }
@@ -1793,6 +1793,28 @@ impl HostHeap {
             }
             return None;
         }
+        // Lock-free fast-hit path for draws: when `!again && for_draw`, a slot
+        // whose published `made` key matches the record's key is already built
+        // and synchronized (Release on publish, Acquire here). `view_at` is
+        // still required to return `View` and detect released table entries
+        // (`kind == 0`), where `None` falls through to the locked unmake path.
+        if !again && for_draw && crate::perf_flags::opt_view_mirror() {
+            let prev_made = self.made[index as usize].load(std::sync::atomic::Ordering::Acquire);
+            if prev_made != 0 && prev_made != REMADE_AWAY {
+                let [tag, i, generation] = super::read_record::<3>(handle);
+                if tag == VIEW_TAG && generation != 0 {
+                    let key = u64::from(generation) << 32 | u64::from(i);
+                    if prev_made == key
+                        && self.made[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
+                        && let Some(view) = view_at(i, generation)
+                    {
+                        #[cfg(feature = "diagnostics")]
+                        drawstat::add(drawstat::LOOKED, 1);
+                        return Some(view);
+                    }
+                }
+            }
+        }
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
@@ -1906,7 +1928,7 @@ impl HostHeap {
                         });
                     }
                 }
-                self.made[index as usize].store(0, std::sync::atomic::Ordering::Relaxed);
+                self.made[index as usize].store(0, std::sync::atomic::Ordering::Release);
                 self.null_kind[index as usize].store(
                     if self.sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV },
                     std::sync::atomic::Ordering::Relaxed,
@@ -1948,7 +1970,7 @@ impl HostHeap {
                         // texture now; the making that ends the hold makes
                         // it ([`REMADE_AWAY`]).
                         if again && prev_made == key {
-                            self.made[index as usize].store(REMADE_AWAY, std::sync::atomic::Ordering::Relaxed);
+                            self.made[index as usize].store(REMADE_AWAY, std::sync::atomic::Ordering::Release);
                             #[cfg(feature = "diagnostics")]
                             super::RECORDS[super::REMADE_KEPT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
@@ -1968,6 +1990,11 @@ impl HostHeap {
                 } else {
                     crate::texevents::not_shown(handle);
                 }
+            }
+            // Clear `made` before mutating the slot so lock-free `By::Draw`
+            // readers wait on `made_locks` instead of observing a torn update.
+            if prev_made != 0 {
+                self.made[index as usize].store(0, std::sync::atomic::Ordering::Release);
             }
             self.note_buffer(index, Some(&view));
             // A view of a texture object that has no host copy yet waits
@@ -2008,7 +2035,6 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
-            self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -2021,6 +2047,7 @@ impl HostHeap {
                 n::path(if for_draw { n::PATH_DRAW } else { n::PATH_WRITTEN });
             }
             // With the bytes a raw buffer view begins early by.
+            let mut event_failed = false;
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
@@ -2043,7 +2070,7 @@ impl HostHeap {
                     // the same words, makes it. (Or the texture could not
                     // be shown.) It shows nothing of the registry.
                     (None, _) => {
-                        self.made[index as usize].store(0, std::sync::atomic::Ordering::Relaxed);
+                        event_failed = true;
                         crate::texevents::unshown(handle);
                     }
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
@@ -2089,6 +2116,9 @@ impl HostHeap {
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
             if !skip_keep_none {
                 self.keep(index, kept.flatten());
+            }
+            if !later && !event_failed {
+                self.made[index as usize].store(key, std::sync::atomic::Ordering::Release);
             }
         }
         Some(view)
