@@ -37,7 +37,8 @@ $here = Split-Path -Parent $bin
 $profiles = [ordered]@{
     '1' = @{ Name = 'Recommended'; About = 'this build as it comes (start here)'; Env = @{} }
     '2' = @{ Name = 'Safe'; About = "this version's new GPU changes off (try it if the game crashes or misbehaves)"
-           Env = @{ LARP_KILLS_GO_ON = '0'; LARP_SCOPED_COPY_BARRIER = '0'; LARP_OVERBUDGET_RECLAIM = '0'; LARP_DETILE_DEFER = '0' }; Recompile = $true }
+           Env = @{ LARP_KILLS_GO_ON = '0'; LARP_SCOPED_COPY_BARRIER = '0'; LARP_OVERBUDGET_RECLAIM = '0'; LARP_DETILE_DEFER = '0'
+                 LARP_INFLATE = 'zlib'; LARP_ARENA_KEEP = '0' }; Recompile = $true }
     '3' = @{ Name = 'Foliage fix off'; About = 'only the AMD foliage-outline fix off (if the card is lost with it)'
            Env = @{ LARP_KILLS_GO_ON = '0' }; Recompile = $true }
     '4' = @{ Name = 'GPU crash capture'; About = 'Recommended + D3D12 DRED: a lost card is described in the log'
@@ -165,6 +166,11 @@ $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 if ($opt['fsr_fg_version'] -ne 'default') { $env:LARP_FSR_FG_VERSION = $opt['fsr_fg_version'] }
 if ($world -eq 'y') { $env:LARP_WORLD_MENU = '1' }
+# From dasidk/bandaid, at its launcher's values: zlib streams inflated with
+# libdeflate, and up to 256 MB of streamed memory given back kept committed.
+# Profile [2] Safe turns both off.
+$env:LARP_INFLATE = 'libdeflate'
+$env:LARP_ARENA_KEEP = '256'
 foreach ($k in $chosen.Env.Keys) { Set-Item "env:$k" $chosen.Env[$k] }
 
 $args_ = @('run', "`"$title`"", '--execute')
