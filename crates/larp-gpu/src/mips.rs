@@ -513,8 +513,16 @@ struct Mips {
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
-    let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Mips::default))
+    let (ret, evicted) = {
+        let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
+        let m = g.get_or_insert_with(Mips::default);
+        let ret = f(m);
+        let evicted = std::mem::take(&mut m.store.evicted);
+        (ret, evicted)
+    };
+    // Drop evicted kept textures (and their `Arc<Hosted>` retirements) outside `MIPS`.
+    drop(evicted);
+    ret
 }
 
 /// Buffers registered and not landed: with none, a request's destination
@@ -539,14 +547,27 @@ pub(crate) enum Op {
 unsafe impl Send for Op {}
 
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
+/// Fast-path flags to skip locking `OPS` / `MIPS` when idle or already trimmed this frame.
+static HAS_OPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static KEPT_COUNT: AtomicU64 = AtomicU64::new(0);
+static TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn queue(ops: impl IntoIterator<Item = Op>) {
-    OPS.lock().unwrap_or_else(|e| e.into_inner()).extend(ops);
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    queued.extend(ops);
+    if !queued.is_empty() {
+        HAS_OPS.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
-    std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
+    if !HAS_OPS.load(std::sync::atomic::Ordering::Acquire) {
+        return Vec::new();
+    }
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    HAS_OPS.store(false, std::sync::atomic::Ordering::Release);
+    std::mem::take(&mut *queued)
 }
 
 /// The record of `handle`, or the premise its use breaks: not of a
@@ -745,6 +766,10 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
+    // Allocate and zero-fill the transient buffer outside the global `MIPS`
+    // mutex so multi-MB allocations never block submissions or other workers.
+    let memory = Memory::zeroed(len as usize);
+    let at = memory.at;
     with_mips(|m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -796,8 +821,6 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let memory = Memory::zeroed(len as usize);
-        let at = memory.at;
         m.buffers.insert(
             at as usize,
             Buffer { handle, change, offset, memory, landed: BTreeMap::new(), covered: 0, failed: false, check },
@@ -1614,6 +1637,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     // Validate every inherited piece before queuing any of the copies.
     let mut hashes = c.hashes;
     let mut ops = Vec::new();
+    #[cfg(feature = "diagnostics")]
     let mut copied_bytes = 0;
     let kept = c.new.1..layout.desc.mips;
     if !kept.is_empty() {
@@ -1631,7 +1655,10 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                     return;
                 };
                 subresources.push((from, to));
-                copied_bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                #[cfg(feature = "diagnostics")]
+                {
+                    copied_bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                }
                 if let Some(&h) = r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice))) {
                     hashes.insert((level, slice), h);
                 }
@@ -1646,6 +1673,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     if let [Op::Copy { subresources, .. }] = ops.as_slice() {
         add(CARD_COPIES, subresources.len() as u64);
+        #[cfg(feature = "diagnostics")]
         add(CARD_BYTES, copied_bytes);
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
@@ -1676,6 +1704,9 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
     crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
     queued.extend(ops);
+    if !queued.is_empty() {
+        HAS_OPS.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// A plain image of a texture's level ([`cpu_image`]: level 0;
@@ -1745,6 +1776,8 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// Evicted entries staged to be dropped after releasing `MIPS`.
+    evicted: Vec<Stored>,
 }
 
 impl Store {
@@ -1770,6 +1803,7 @@ impl Store {
         }
         if s.users == 0 {
             self.kept.remove(&s.since);
+            KEPT_COUNT.store(self.kept.len() as u64, Relaxed);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
         } else {
@@ -1791,10 +1825,13 @@ impl Store {
                 return false;
             }
             self.kept.remove(&s.since);
+            KEPT_COUNT.store(self.kept.len() as u64, Relaxed);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
-        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        if let Some(old) = self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes }) {
+            self.evicted.push(old);
+        }
         true
     }
 
@@ -1814,6 +1851,7 @@ impl Store {
         self.tick += 1;
         (s.since, s.bytes) = (self.tick, bytes);
         self.kept.insert(self.tick, name);
+        KEPT_COUNT.store(self.kept.len() as u64, Relaxed);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
         self.trim();
@@ -1835,6 +1873,7 @@ impl Store {
             return;
         }
         self.looked = Some(frame);
+        TRIM_FRAME.store(frame, Relaxed);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
@@ -1885,14 +1924,18 @@ impl Store {
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
+        KEPT_COUNT.store(self.kept.len() as u64, Relaxed);
         let s = self.by_name.remove(&name)?;
-        self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
-        self.going.push_back((crate::host::started(), frame, s.bytes));
+        let bytes = s.bytes;
+        self.kept_bytes = self.kept_bytes.saturating_sub(bytes);
+        self.going.push_back((crate::host::started(), frame, bytes));
         add(DROPPED, 1);
-        add(DROPPED_BYTES, s.bytes);
+        add(DROPPED_BYTES, bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
-        crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
-        Some(s.bytes)
+        crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, bytes);
+        // Defer dropping `Stored` (and retiring `Arc<Hosted>`) until `MIPS` is unlocked.
+        self.evicted.push(s);
+        Some(bytes)
     }
 }
 
@@ -2085,6 +2128,9 @@ pub(crate) fn drain_kept_now() -> u64 {
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
 pub(crate) fn submission() {
+    if KEPT_COUNT.load(Relaxed) == 0 || TRIM_FRAME.load(Relaxed) == crate::frame::current() {
+        return;
+    }
     with_mips(|m| m.store.trim());
 }
 
@@ -2398,6 +2444,9 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
                 let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
                 crate::texevents::handle_shows(handle, key, 0, shape.clone(), hosted.clone());
                 queued.extend(ops);
+                if !queued.is_empty() {
+                    HAS_OPS.store(true, std::sync::atomic::Ordering::Release);
+                }
             }
         }
         handle
@@ -3601,6 +3650,7 @@ const READS: usize = 5;
 const READ_BYTES: usize = 6;
 const DETILED_BYTES: usize = 7;
 const CARD_COPIES: usize = 8;
+#[cfg(feature = "diagnostics")]
 const CARD_BYTES: usize = 9;
 const VIEWS: usize = 10;
 const VIEWS_DEVICE: usize = 11;
