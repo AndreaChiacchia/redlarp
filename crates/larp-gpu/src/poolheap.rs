@@ -401,6 +401,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
+        // Alias-pool heaps back the title's render targets and depth: keep them
+        // resident first under pressure (sousa 7bbcc2e3), through the tiered
+        // residency module so LARP_RESIDENCY_PRIORITY=0 turns it off too.
+        crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
         held += desc.SizeInBytes;
         heaps.push(heap);
     }
