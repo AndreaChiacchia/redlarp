@@ -8,7 +8,10 @@
 #   [previous-ref]  the build this one replaces, for the cache label
 #                   (default: the last -amd tag)
 #
-# PACKAGE_NOTES=<file> adds that file's text to the LEIA-ME. Commits titled
+# PACKAGE_NOTES=<file> adds that file's text to the LEIA-ME. PACKAGE_EXE=<path>
+# packages that larp.exe instead of target/release's (a --profile fast build).
+# PACKAGE_PRS=<file> replaces the third-party PR list worked out from the
+# titles (a picked commit can end in an issue's "(#N)", not its PR's). Commits titled
 # "PR #N: ..." or ending in "(#N)" (third-party PRs picked for a test build) are listed apart
 # from our own changes; a PR reverted in the branch ('Revert "PR #N: ...')
 # is left out of that list.
@@ -27,7 +30,7 @@ name=${1:?usage: tools/package-test.sh <name> [previous-ref]}
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 prev=${2:-$(git describe --tags --abbrev=0 --match 'v*-amd' HEAD)}
-exe=target/release/larp.exe
+exe=${PACKAGE_EXE:-target/release/larp.exe}
 replace=target/shader-replace
 [ -f "$exe" ] || { echo "no $exe: cargo build --release -p larp" >&2; exit 1; }
 [ -d "$replace" ] || { echo "no $replace" >&2; exit 1; }
@@ -69,6 +72,9 @@ prs=$(git log --reverse --no-merges --format='%s' HEAD ^"$upstream" ^origin/main
 for n in $(git log --no-merges --format='%s' HEAD ^"$upstream" ^origin/main | sed -n 's/^Revert "PR #\([0-9]*\):.*/\1/p'); do
     prs=$(printf '%s\n' "$prs" | grep -v "^  - #$n:" || true)
 done
+if [ -n "${PACKAGE_PRS:-}" ]; then
+    prs=$(cat "$PACKAGE_PRS")
+fi
 # PACKAGE_NOTES=<file>: text added to the LEIA-ME as is (switches, tests).
 notes=
 if [ -n "${PACKAGE_NOTES:-}" ]; then
@@ -89,7 +95,7 @@ Base: $base
 Mudancas RedLarp:
 $stack
 ${prs:+
-PRs de terceiros incluidos para teste (gamingwithhomie/larp):
+PRs de terceiros incluidos para teste (larpcity/larp):
 $prs
 }${notes:+
 $notes
