@@ -8819,4 +8819,23 @@ mod parallel_bufslots_tests {
         assert_eq!(parallel_bufslots_workers_for(5300, true, 16), 8);
         assert_eq!(parallel_bufslots_workers_for(5300, true, 4), 4);
     }
+
+    #[test]
+    fn built_bytes_bit_is_disjoint_and_scratch_clears_table_vecs() {
+        use super::{BYTES, LASTS_SHIFT, OWED, OWN_SHIFT, Scratch};
+        let other_bits = crate::tablefill::INDEX
+            | (3 << crate::tablefill::CLASS_SHIFT)
+            | (3 << LASTS_SHIFT)
+            | OWED
+            | (3 << OWN_SHIFT);
+        assert_eq!(BYTES & other_bits, 0, "BYTES bit must not overlap Built::entries fields");
+
+        let mut scratch = Scratch::default();
+        scratch.viewed.push((1, super::ResourceType::Srv));
+        scratch.kinds.push(Some(super::ResourceType::Uav));
+        scratch.clear();
+        assert!(scratch.viewed.is_empty());
+        assert!(scratch.kinds.is_empty());
+        assert!(scratch.twins.is_empty());
+    }
 }

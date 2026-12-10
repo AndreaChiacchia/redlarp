@@ -2624,4 +2624,35 @@ mod tests {
             old_ahead_ms / new_ahead_ms
         );
     }
+
+    #[test]
+    fn found_buffer_grows_for_spikes_and_trims_after_stale_asks() {
+        let mut j = Journal {
+            asked: 0,
+            written: BTreeMap::new(),
+            written_prune_at: WRITTEN_CAP,
+            found: Vec::new(),
+            found_stale: 0,
+            ahead: Vec::new(),
+            ahead_asked: 0,
+            kept: false,
+        };
+        // Spike above FOUND_RETAIN resets stale counter and grows buffer.
+        prepare_found(&mut j, FOUND_RETAIN + 1024);
+        assert!(j.found.capacity() >= FOUND_RETAIN + 1024);
+        assert_eq!(j.found_stale, 0);
+
+        // Smaller askings increment stale counter until FOUND_STALE_ASKS, then trim back.
+        for _ in 0..FOUND_STALE_ASKS - 1 {
+            prepare_found(&mut j, 64);
+            trim_found(&mut j);
+        }
+        assert_eq!(j.found_stale, FOUND_STALE_ASKS - 1);
+        assert!(j.found.capacity() > FOUND_RETAIN);
+
+        prepare_found(&mut j, 64);
+        record_found(&mut j, 0, 1);
+        assert_eq!(j.found_stale, 0);
+        assert!(j.found.capacity() <= FOUND_RETAIN * 2);
+    }
 }
