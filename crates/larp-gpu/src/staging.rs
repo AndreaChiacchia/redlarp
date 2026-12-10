@@ -144,6 +144,9 @@ impl Staging {
         if len > ARENA_PIECE_MOST {
             return Err(made);
         }
+        if let Ok(piece) = self.cut(len) {
+            return Ok(piece);
+        }
         let arena = Some(Arena { buffer: made.buffer, data: made.data, used: 0, usage: Usage::default() });
         let i = self.arenas.iter().position(Option::is_none).unwrap_or(self.arenas.len());
         if i == self.arenas.len() {
@@ -151,24 +154,28 @@ impl Staging {
         } else {
             self.arenas[i] = arena;
         }
+        self.current = Some(i);
         let piece = len.max(1).next_multiple_of(16);
-        if !self.has_room(piece) {
-            self.current = Some(i);
-        }
         Ok(self.cut_current(piece))
     }
 
-    /// [`Staging::cut_with`] of `made` where there is some and it holds the
-    /// piece, else [`Staging::cut`]. What of `made` is not used stays in it,
-    /// for the caller to drop with its lock let go.
+    /// Tries [`Staging::cut`] first under the lock, then [`Staging::cut_with`]
+    /// of `made` where there is some and it holds the piece. What of `made`
+    /// is not used stays in it, for the caller to drop with its lock let go.
     pub(crate) fn cut_from(&mut self, len: u64, made: &mut Option<Made>) -> Result<Piece, Want> {
-        match made.take().map(|m| self.cut_with(len, m)) {
-            Some(Ok(piece)) => Ok(piece),
-            Some(Err(m)) => {
+        let want = match self.cut(len) {
+            Ok(piece) => return Ok(piece),
+            Err(want) => want,
+        };
+        let Some(m) = made.take() else {
+            return Err(want);
+        };
+        match self.cut_with(len, m) {
+            Ok(piece) => Ok(piece),
+            Err(m) => {
                 *made = Some(m);
-                self.cut(len)
+                Err(want)
             }
-            None => self.cut(len),
         }
     }
 

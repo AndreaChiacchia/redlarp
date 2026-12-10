@@ -262,6 +262,8 @@ mod sampler {
         /// The last time the panel's figures were written to the run log
         /// ([`Sampler::log_sample`]).
         logged: Instant,
+        /// Reusable scratch buffer for median selection in [`Sampler::panel`].
+        times_scratch: Vec<f32>,
     }
 
     /// Whether the panel writes its figures to the run log once a second
@@ -370,6 +372,7 @@ mod sampler {
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
                 columns: COLUMNS,
                 logged: now,
+                times_scratch: Vec::with_capacity(graph(COLUMNS) + 1),
             });
         }
         let s = held.as_mut().expect("made above");
@@ -583,7 +586,7 @@ mod sampler {
             Figures { frames, frames_ms, presented, lows, longest, busy, copied, private: crate::host::private_bytes(), card }
         }
 
-        fn panel(&self, f: &Figures) -> Panel {
+        fn panel(&mut self, f: &Figures) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
@@ -617,9 +620,14 @@ mod sampler {
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
-            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
-            sorted.sort_by(f32::total_cmp);
-            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            self.times_scratch.clear();
+            self.times_scratch.extend(self.times.iter().copied());
+            let median = if self.times_scratch.is_empty() {
+                0.0
+            } else {
+                let mid = self.times_scratch.len() / 2;
+                *self.times_scratch.select_nth_unstable_by(mid, f32::total_cmp).1
+            };
             let top = longest.max(1000.0 / 30.0);
             let bars = self
                 .times

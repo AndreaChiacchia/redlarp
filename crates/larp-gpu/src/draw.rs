@@ -782,17 +782,20 @@ struct Scratch {
     /// [`State::set_targets`]: the host's render target views.
     rtvs: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
     /// [`State::table_lists`]: the words of the stage's own lists, where
-    /// the stage reads each table's list, and the entries one table
-    /// selects.
+    /// the stage reads each table's list, the entries one table selects, and
+    /// one table's unsigned twins, byte-placed views, and twin kinds.
     words: Vec<u32>,
     starts: Vec<Placed>,
     selected: Vec<u32>,
+    twins: Vec<(u32, View, View)>,
+    viewed: Vec<(u32, ResourceType)>,
+    kinds: Vec<Option<ResourceType>>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected } = self;
+        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, twins, viewed, kinds } = self;
         values.reuse();
         made.reuse();
         addresses.reuse();
@@ -801,6 +804,9 @@ impl Scratch {
         words.reuse();
         starts.reuse();
         selected.reuse();
+        twins.reuse();
+        viewed.reuse();
+        kinds.reuse();
     }
 }
 
@@ -956,10 +962,10 @@ struct Built {
     /// The table's size in slots.
     count: u32,
     /// The entries its layout names, each its index in the table, its class
-    /// (`crate::tablefill::CLASS_SHIFT`), how long its work done stands
-    /// ([`Lasts`], at [`LASTS_SHIFT`]), whether its work is owed again at
-    /// its next use ([`OWED`]) and what its word is ([`Own`], at
-    /// [`OWN_SHIFT`]).
+    /// (`crate::tablefill::CLASS_SHIFT`), whether it names fed-heap bytes by
+    /// their place ([`BYTES`]), how long its work done stands ([`Lasts`], at
+    /// [`LASTS_SHIFT`]), whether its work is owed again at its next use
+    /// ([`OWED`]) and what its word is ([`Own`], at [`OWN_SHIFT`]).
     entries: Vec<u32>,
     /// How many of `entries` are [`OWED`], and which, a bit by the entry's
     /// slot of the table.
@@ -1226,6 +1232,9 @@ const OWN_SHIFT: u32 = 30;
 const OWED: u32 = 1 << 29;
 /// In an entry of [`Built::entries`]: where its [`Lasts`] is (two bits).
 const LASTS_SHIFT: u32 = 27;
+/// In an entry of [`Built::entries`]: its word names bytes of the fed heap
+/// by their place ([`bytes_word`], [`Built::bytes`]).
+const BYTES: u32 = 1 << 26;
 
 /// How long the work of making an entry's memory readable stands in its
 /// list ([`Built`], [`Seen`]): until the list's bits of the view's kind are
@@ -4125,12 +4134,15 @@ impl State {
         self.heap_tables[0] = asked;
         // The sweep is once per list, but every bound table must live until
         // execution, including a second heap bound after the first sweep.
-        if let Some(buffer) = host.strides_buffer() {
-            list.keep(buffer);
-        }
-        // One key per list, as textures have: no title resource is there.
         const ONCE: usize = usize::MAX - 0x5e;
-        if !list.first_use(ONCE) {
+        let key = match host.strides_buffer() {
+            Some(buffer) => {
+                list.keep(buffer);
+                buffer.as_raw() as usize
+            }
+            None => ONCE,
+        };
+        if !list.first_use(key) {
             return Some(gpu);
         }
         // The pass itself once per frame: per list it ran up to 51 times a
@@ -5731,11 +5743,15 @@ impl State {
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
             // The entries at which the shader is shown the unsigned twin of
             // a 16-bit float or signed view (`crate::halves`).
-            let twins = if table_plan.half_dwords.is_empty() {
-                Vec::new()
-            } else {
-                half_twins(heap, &self.live, table, &table_plan.half_dwords)
-            };
+            let mut twins = std::mem::take(&mut self.scratch.twins);
+            twins.clear();
+            if !table_plan.half_dwords.is_empty() {
+                half_twins(heap, &self.live, table, &table_plan.half_dwords, &mut twins);
+            }
+            let mut viewed = std::mem::take(&mut self.scratch.viewed);
+            viewed.clear();
+            let mut kinds = std::mem::take(&mut self.scratch.kinds);
+            kinds.clear();
             let built = self.built_ref(compute, at);
             let len = built.words.len();
             // The entries named by their bytes' place that the stage reads
@@ -5744,19 +5760,18 @@ impl State {
             // (None where the program takes no entry so, with no look at
             // each: most stages.)
             let takes_slots = table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0);
-            let viewed: Vec<(u32, ResourceType)> = if takes_slots {
-                built
-                    .bytes
-                    .iter()
-                    .filter(|&&k| {
-                        let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
-                        (table_plan.every_slot || slot) && reads.has(u32::from(k))
-                    })
-                    .filter_map(|&k| Some((u32::from(k), entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?))))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            if takes_slots {
+                viewed.extend(
+                    built
+                        .bytes
+                        .iter()
+                        .filter(|&&k| {
+                            let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
+                            (table_plan.every_slot || slot) && reads.has(u32::from(k))
+                        })
+                        .filter_map(|&k| Some((u32::from(k), entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?)))),
+                );
+            }
             if twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
             } else {
@@ -5776,14 +5791,18 @@ impl State {
                 // entry as. A place the layout does not name has no twin:
                 // the title wrote no record there, and it reads the null
                 // slot as in the table's list.
-                let kinds: Vec<Option<ResourceType>> = twins
-                    .iter()
-                    .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e)))
-                    .collect();
+                kinds.extend(twins.iter().map(|(k, ..)| {
+                    built
+                        .at
+                        .get(*k as usize)
+                        .and_then(|&idx| usize::from(idx).checked_sub(1))
+                        .and_then(|idx| built.entries.get(idx))
+                        .map(|&e| entry_kind(e))
+                }));
                 if !twins.is_empty() {
                     crate::halves::add(crate::halves::N::Fresh, 1);
                 }
-                for ((k, view, twin), kind) in twins.iter().zip(kinds) {
+                for ((k, view, twin), &kind) in twins.iter().zip(&*kinds) {
                     let Some(kind) = kind else {
                         continue;
                     };
@@ -5795,7 +5814,7 @@ impl State {
                 if table_plan.every_slot {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
-                for (k, kind) in viewed {
+                for &(k, kind) in &*viewed {
                     let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
                     if let Some(w) = words.get_mut(start + k as usize) {
                         *w = word;
@@ -5803,6 +5822,9 @@ impl State {
                 }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
             }
+            self.scratch.twins = twins;
+            self.scratch.viewed = viewed;
+            self.scratch.kinds = kinds;
             // Diagnostics: the constant views in the heap view this stage
             // reads past their size (`crate::constcheck::read_past`).
             #[cfg(feature = "diagnostics")]
@@ -6079,7 +6101,7 @@ impl State {
                         let d = crate::descriptor::stage::decode_carried(&r);
                         Some((r, d))
                     });
-                    let entry = match predecoded.as_ref().and_then(|(_, d)| match *d {
+                    let (entry, bytes_bit) = match predecoded.as_ref().and_then(|(_, d)| match *d {
                         crate::descriptor::stage::DecodedCarried::Bytes(at, len) => {
                             let units = host.heap_view(at, len)?;
                             let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
@@ -6090,9 +6112,9 @@ impl State {
                     }) {
                         Some(word) => {
                             built.bytes.push(slot);
-                            Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
+                            (Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }, BYTES)
                         }
-                        None => {
+                        None => (
                             self.list_entry(
                                 list,
                                 title(k),
@@ -6104,14 +6126,15 @@ impl State {
                                 entry_kind(e),
                                 reads.has(k),
                                 kept,
-                            )?
-                        }
+                            )?,
+                            0,
+                        ),
                     };
                     changed |= entry.word != built.words[k as usize];
                     built.words[k as usize] = entry.word;
                     built.at[k as usize] = i as u16 + 1;
                     built.records[i] = record;
-                    built.entries[i] = walked(e, &entry);
+                    built.entries[i] = walked(e, &entry) | bytes_bit;
                 }
                 built.owe();
                 if changed {
@@ -6157,7 +6180,7 @@ impl State {
             for e in &mut built.entries {
                 let k = *e & tablefill::INDEX;
                 // (Bytes named by their place lie there for the run.)
-                if built.bytes.contains(&(k as TableSlot)) {
+                if *e & BYTES != 0 {
                     continue;
                 }
                 let word = &mut built.words[k as usize];
@@ -7708,8 +7731,9 @@ fn half_twins(
     live: &crate::descriptor::stage::Live,
     table: u64,
     halves: &[u32],
-) -> Vec<(u32, View, View)> {
-    let mut twins = Vec::new();
+    twins: &mut Vec<(u32, View, View)>,
+) {
+    twins.clear();
     for &dword in halves {
         let k = dword / 8;
         let handle = table + u64::from(k) * 32;
@@ -7730,7 +7754,6 @@ fn half_twins(
             twins.push((k, view, twin));
         }
     }
-    twins
 }
 
 /// The kind a list's entry is made readable as: its class in the table's
