@@ -10,6 +10,11 @@
 #
 # PACKAGE_NOTES=<file> adds that file's text to the LEIA-ME. PACKAGE_EXE=<path>
 # packages that larp.exe instead of target/release's (a --profile fast build).
+# PACKAGE_KIND=stable labels the LEIA-ME a stable build instead of a test
+# one. PACKAGE_LAUNCHER=1 adds tools/redlarp-launch (redlarp.cmd at the top,
+# bin\redlarp.ps1). PACKAGE_ZNVER5=<path> adds that build as
+# bin\larp-znver5.exe beside the portable bin\larp.exe (redlarp.ps1 starts it
+# on Zen 5 processors only).
 # PACKAGE_PRS=<file> replaces the third-party PR list worked out from the
 # titles (a picked commit can end in an issue's "(#N)", not its PR's). Commits titled
 # "PR #N: ..." or ending in "(#N)" (third-party PRs picked for a test build) are listed apart
@@ -84,11 +89,29 @@ fi
 out="$root/../larp-amd-builds/$name"
 rm -rf "$out"
 mkdir -p "$out/stage/bin"
-cp "$exe" "$out/stage/bin/"
+cp "$exe" "$out/stage/bin/larp.exe"
 cp -r "$replace" "$out/stage/bin/shader-replace"
 sha=$(sha256sum "$exe" | cut -d' ' -f1)
+extra=
+if [ -n "${PACKAGE_ZNVER5:-}" ]; then
+    cp "$PACKAGE_ZNVER5" "$out/stage/bin/larp-znver5.exe"
+    extra="SHA-256 bin\\larp-znver5.exe (so Ryzen 9000 / Zen 5): $(sha256sum "$PACKAGE_ZNVER5" | cut -d' ' -f1)"
+fi
+launcher=
+if [ "${PACKAGE_LAUNCHER:-0}" = 1 ]; then
+    cp tools/redlarp-launch/redlarp.cmd "$out/stage/"
+    cp tools/redlarp-launch/redlarp.ps1 "$out/stage/bin/"
+    launcher="Iniciar: redlarp.cmd (escolhe um perfil a cada inicio; Enter repete o ultimo)
+ou series-x.cmd / series-s.cmd como antes."
+fi
+if [ "${PACKAGE_KIND:-test}" = stable ]; then
+    kind="versao estavel"
+    base="larp v1.3.0 AMD ($(git describe --tags "$upstream" 2>/dev/null || git rev-parse --short "$upstream"), o zip AMD oficial)"
+else
+    kind="build de TESTE"
+fi
 cat >"$out/stage/LEIA-ME-$name.txt" <<EOF
-RedLarp $name (UPDATE) - Windows, AMD Radeon - build de TESTE
+RedLarp $name (UPDATE) - Windows, AMD Radeon - $kind
 
 Commit: $(git rev-parse --short HEAD) (branch $(git branch --show-current), codeberg.org/snaked/RedLarp)
 Base: $base
@@ -103,9 +126,11 @@ $notes
 Cache: $cache
 
 Instalar: extraia por cima de uma pasta Larp\\ AMD existente (substitui
-bin\\larp.exe e bin\\shader-replace\\).
+bin\\larp.exe e bin\\shader-replace\\).${launcher:+
+$launcher}
 
-SHA-256 bin\\larp.exe: $sha
+SHA-256 bin\\larp.exe: $sha${extra:+
+$extra}
 EOF
 zip="larp-$name-windows-amd-UPDATE.zip"
 (cd "$out/stage" && powershell.exe -NoProfile -Command "Compress-Archive -Path * -DestinationPath '..\\$zip' -Force")
