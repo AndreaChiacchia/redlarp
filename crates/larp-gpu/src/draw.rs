@@ -1875,7 +1875,9 @@ struct Picks {
     views: u32,
     /// `spans` as the pass hands them on ([`Picks::publish`]), made again
     /// only when a copy comes or goes or its span changes (`spans_dirty`):
-    /// most passes change none.
+    /// most passes change none. Such a change also lets this snapshot go at
+    /// once, and with it the copies it holds; a pass that took it keeps its
+    /// own reference (upstream #4726).
     published: Option<PublishedSpans>,
     spans_dirty: bool,
 }
@@ -1969,8 +1971,12 @@ impl Picks {
                 if span.from.is_empty() {
                     self.spans.remove(&key);
                     self.spans_dirty = true;
+                    // Drop the snapshot now: it holds the copies (upstream #4726).
+                    self.published = None;
                 } else if span.outer() != outer {
                     self.spans_dirty = true;
+                    // Drop the snapshot now: it holds the copies (upstream #4726).
+                    self.published = None;
                 }
                 self.views -= 1;
             }
@@ -1999,6 +2005,8 @@ impl Picks {
             *span.to.entry(*to).or_default() += 1;
             if span.outer() != outer {
                 self.spans_dirty = true;
+                // Drop the snapshot now: it holds the copies (upstream #4726).
+                self.published = None;
             }
             self.views += 1;
         }
