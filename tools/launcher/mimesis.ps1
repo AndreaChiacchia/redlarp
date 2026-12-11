@@ -1,20 +1,20 @@
 <#
 .SYNOPSIS
-    RedLarp launcher: pick a profile (a set of LARP_ switches) at each start, then play.
+    Mimesis launcher: pick a profile (a set of LARP_ switches) at each start, then play.
 
 .DESCRIPTION
-    Started by redlarp.cmd in the Larp folder. It starts the game exactly as
+    Started by mimesis.cmd in the Larp folder. It starts the game exactly as
     bin\launch.ps1 does (game-dir.txt, options.ini, cache\, data\, logs\play.log),
     plus the switches of the profile you pick. bin\launch.ps1, series-x.cmd and
     series-s.cmd are not changed and still work as before.
 
     Press Enter at a question to keep the answer you gave last time (kept in
-    data\redlarp-last.txt).
+    data\redlarp-last.txt, the name RedLarp gave it, so an earlier choice carries over).
 
 .EXAMPLE
-    redlarp.cmd
-    redlarp.cmd -Profile 1 -SeriesS
-    redlarp.cmd -Profile 2 -WorldMenu -DryRun
+    mimesis.cmd
+    mimesis.cmd -Profile 1 -SeriesS
+    mimesis.cmd -Profile 2 -WorldMenu -DryRun
 #>
 [CmdletBinding()]
 param(
@@ -98,7 +98,7 @@ $hasZnver = Test-Path $znverExe
 $asked = $Pick -ne 0
 if (-not $asked) {
     Write-Host ''
-    Write-Host '=== RedLarp - choose a profile ===' -ForegroundColor Cyan
+    Write-Host '=== Mimesis - choose a profile ===' -ForegroundColor Cyan
     foreach ($n in $profiles.Keys) {
         $p = $profiles[$n]
         $mark = if ("$n" -eq $last['profile']) { '*' } else { ' ' }

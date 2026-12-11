@@ -1,10 +1,12 @@
-# RedLarp
+# Mimesis
 
-[![CI](https://github.com/AndreaChiacchia/redlarp/actions/workflows/ci.yml/badge.svg)](https://github.com/AndreaChiacchia/redlarp/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/AndreaChiacchia/redlarp?include_prereleases&sort=semver)](https://github.com/AndreaChiacchia/redlarp/releases)
+[![CI](https://github.com/AndreaChiacchia/mimesis/actions/workflows/ci.yml/badge.svg)](https://github.com/AndreaChiacchia/mimesis/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/AndreaChiacchia/mimesis?include_prereleases&sort=semver)](https://github.com/AndreaChiacchia/mimesis/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-A fork of [RedLarp](https://github.com/snakeed/RedLarp), the AMD Radeon build of [LarpCity `larp`](https://github.com/larpcity/larp): a compatibility layer that runs an Xbox Series title natively on Windows, from game files you supply. This fork collects fixes from LarpCity pull requests and other forks, ports them faithfully, and ships them as one tested build.
+> *Mimesis* (Greek, μίμησις): the faithful representation of the real thing.
+
+Mimesis is a fork of [RedLarp](https://github.com/snakeed/RedLarp), the AMD Radeon build of [LarpCity `larp`](https://github.com/larpcity/larp): a compatibility layer that runs an Xbox Series title natively on Windows, from game files you supply. It collects fixes from LarpCity pull requests and other forks, ports them faithfully, and ships them as one tested build that aims to look, sound and behave like the console.
 
 **This repository contains no game files, code or assets.** You need your own copy of the game. The project is not affiliated with or endorsed by the game's developer or publisher.
 
@@ -18,9 +20,9 @@ A fork of [RedLarp](https://github.com/snakeed/RedLarp), the AMD Radeon build of
 ## Install
 
 1. Set up a working **larp v1.3.0** `Larp\` folder from [LarpCity's v1.3.0 release](https://github.com/larpcity/larp/releases/tag/v1.3.0), following the [quick start](docs/setup-and-quickstart.md).
-2. Download the latest `redlarp-vX.Y.Z-windows-amd-UPDATE.zip` from [Releases](https://github.com/AndreaChiacchia/redlarp/releases). Check it against the SHA-256 in the release notes: `Get-FileHash .\the-file.zip`.
+2. Download the latest `mimesis-vX.Y.Z-windows-amd-UPDATE.zip` from [Releases](https://github.com/AndreaChiacchia/mimesis/releases). Check it against the SHA-256 in the release notes: `Get-FileHash .\the-file.zip`.
 3. Extract it over the `Larp\` folder. Your saves, settings and shader cache are kept.
-4. Start **`redlarp.cmd`** and pick a profile. The window title shows `LarpCity redlarp-vX.Y.Z-amd`.
+4. Start **`mimesis.cmd`** and pick a profile. The window title shows `LarpCity mimesis-vX.Y.Z-amd`.
 
 | Profile | When to use it |
 |---|---|
@@ -34,7 +36,7 @@ A fork of [RedLarp](https://github.com/snakeed/RedLarp), the AMD Radeon build of
 
 If a release says **Cache: FULL**, the first start recompiles the shaders. Keep your `cache\` folder, because it is invalidated automatically.
 
-Every push to `main` also produces a test build under [Actions → Dev build](https://github.com/AndreaChiacchia/redlarp/actions/workflows/dev-build.yml). These builds are kept for 90 days, and their window title shows `LarpCity dev`.
+Every push to `main` also produces a test build under [Actions → Dev build](https://github.com/AndreaChiacchia/mimesis/actions/workflows/dev-build.yml). These builds are kept for 90 days, and their window title shows `LarpCity dev`.
 
 ## What's in it
 
@@ -42,9 +44,9 @@ On top of larp v1.3.0 (AMD):
 
 | From | What it adds |
 |---|---|
-| [RedLarp](https://github.com/snakeed/RedLarp) by SnakeD | AMD fixes, CPU and GPU work, LarpCity PRs picked for testing, and the `redlarp.cmd` launcher |
+| [RedLarp](https://github.com/snakeed/RedLarp) by SnakeD | AMD fixes, CPU and GPU work, LarpCity PRs picked for testing, and the profile launcher (`mimesis.cmd` here) |
 | [sov87/larp-weather-fix](https://github.com/sov87/larp-weather-fix) | Dynamic weather progression and season fixes (`LARP_WEATHER_FIX`, on by default) |
-| [dasidk/bandaid](https://github.com/dasidk/bandaid) | `LARP_INFLATE=libdeflate` and `LARP_ARENA_KEEP` (on in `redlarp.cmd`, off in Safe) |
+| [dasidk/bandaid](https://github.com/dasidk/bandaid) | `LARP_INFLATE=libdeflate` and `LARP_ARENA_KEEP` (on in `mimesis.cmd`, off in Safe) |
 | LarpCity [#2998](https://github.com/larpcity/larp/pull/2998) | Fog tile worklists stay within the visible grid |
 | LarpCity [#3260](https://github.com/larpcity/larp/pull/3260), [#3261](https://github.com/larpcity/larp/pull/3261) | Mirror makeup without glossy or dark-brown faces |
 | LarpCity [#5399](https://github.com/larpcity/larp/pull/5399), [#4910](https://github.com/larpcity/larp/pull/4910), [#4404](https://github.com/larpcity/larp/pull/4404), [#5400](https://github.com/larpcity/larp/pull/5400) | Less stutter when aiming, and in the phone, binoculars and inspect views |
@@ -53,7 +55,7 @@ The details for each version are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Versioning
 
-This fork has its own [SemVer](https://semver.org) line, separate from LarpCity's version numbers. Always write the name with the version, for example **RedLarp 1.0.0**, because LarpCity has its own v1.0.x releases.
+This fork has its own [SemVer](https://semver.org) line, separate from LarpCity's version numbers. Always write the name with the version, for example **Mimesis 1.0.0**, because LarpCity has its own v1.0.x releases.
 
 | Bump | When |
 |---|---|
@@ -65,7 +67,7 @@ Pre-releases are tagged `vX.Y.Z-rc.N`. GitHub marks them **Pre-release**, and th
 
 ## Reporting bugs
 
-Run `bin\larp.exe zip-logs` in the `Larp\` folder and check the zip for personal information. Attach it to an [issue](https://github.com/AndreaChiacchia/redlarp/issues) with your GPU, driver, CPU, RAM, the profile you picked and the build name from the title bar. For GPU hangs (`0x887A0005` / `0x887A0006`), use profile [4]. Common errors are covered in [troubleshooting](docs/troubleshooting-and-crashes.md).
+Run `bin\larp.exe zip-logs` in the `Larp\` folder and check the zip for personal information. Attach it to an [issue](https://github.com/AndreaChiacchia/mimesis/issues) with your GPU, driver, CPU, RAM, the profile you picked and the build name from the title bar. For GPU hangs (`0x887A0005` / `0x887A0006`), use profile [4]. Common errors are covered in [troubleshooting](docs/troubleshooting-and-crashes.md).
 
 If a bug also happens on plain larp v1.3.0, report it upstream at [larpcity/larp](https://github.com/larpcity/larp/issues).
 
@@ -87,7 +89,7 @@ You need Windows 10/11 x64, the Visual Studio 2022 C++ Build Tools and the Windo
 ```powershell
 cargo test --workspace
 cargo build --release -p larp
-.\tools\package-update.ps1 -Title "RedLarp local" -Zip out\redlarp-local-windows-amd-UPDATE.zip
+.\tools\package-update.ps1 -Title "Mimesis local" -Zip out\mimesis-local-windows-amd-UPDATE.zip
 ```
 
 The build is `target\release\larp.exe` plus `target\shader-replace\`. The package script lays them out as an UPDATE folder in `out\package\`. The DLSS, FSR and Agility SDK files come from the larp v1.3.0 package. To run a build in place, see [LarpCity's notes](https://github.com/larpcity/larp#running-a-source-build-in-place). Set `LARP_BUILD` at build time to name the build in the title bar and the log.
@@ -96,7 +98,7 @@ The build is `target\release\larp.exe` plus `target\shader-replace\`. The packag
 
 1. Add a `## [X.Y.Z] - YYYY-MM-DD` section with a `Cache:` line to [CHANGELOG.md](CHANGELOG.md). To start it, `bash tools/release-notes.sh --draft` prints the commits since the last release, grouped.
 2. Tag and push with `git tag vX.Y.Z` and `git push origin vX.Y.Z`. Alternatively, run **Actions → Release → Run workflow** on `main` with the version.
-3. The [Release workflow](.github/workflows/release.yml) runs the tests and builds with `LARP_BUILD=redlarp-vX.Y.Z-amd`. It then publishes the UPDATE zip, with the changelog section, install steps, SHA-256 sums and the full commit list as notes. A tag with a suffix (`v1.1.0-rc.1`) is published as a pre-release.
+3. The [Release workflow](.github/workflows/release.yml) runs the tests and builds with `LARP_BUILD=mimesis-vX.Y.Z-amd`. It then publishes the UPDATE zip, with the changelog section, install steps, SHA-256 sums and the full commit list as notes. A tag with a suffix (`v1.1.0-rc.1`) is published as a pre-release.
 
 ## Credits and license
 

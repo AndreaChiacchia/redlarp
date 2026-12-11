@@ -26,8 +26,8 @@ concurrency:
 
 env:
   # The project's name in release titles, file names and the in-game build name.
-  PROJECT: RedLarp
-  SLUG: redlarp
+  PROJECT: Mimesis
+  SLUG: mimesis
   # The package a release is extracted over, and the upstream commit the first
   # release is compared with (larp v1.3.0's AMD build, release/amd-v1.3.0).
   BASE_PACKAGE: larp v1.3.0
@@ -107,7 +107,7 @@ jobs:
             cat <<EOF
 
           ### Install
-          Extract \`$ZIP\` over a working $BASE_PACKAGE \`Larp\\\` folder (saves, settings and the shader cache stay), then start \`redlarp.cmd\` and pick a profile: [1] Recommended to start, [2] Safe if anything misbehaves. The window title shows \`LarpCity $SLUG-$TAG-amd\`.
+          Extract \`$ZIP\` over a working $BASE_PACKAGE \`Larp\\\` folder (saves, settings and the shader cache stay), then start \`mimesis.cmd\` and pick a profile: [1] Recommended to start, [2] Safe if anything misbehaves. The window title shows \`LarpCity $SLUG-$TAG-amd\`.
 
           | File | SHA-256 |
           |---|---|

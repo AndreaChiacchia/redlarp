@@ -184,7 +184,7 @@ anterior) e o SHA-256 do `larp.exe`.
 
 Opções extras de empacotamento e nomes:
 - **Nomenclatura:** `vX.Y.Z-amd-redlarp.N` para builds **Stable** (`PACKAGE_KIND=stable`), e `vX.Y.Z-amd-redlarp.N-rcM` para **Pre-release / RC** (`[Test]`).
-- **`PACKAGE_LAUNCHER=1`:** inclui `redlarp.cmd` e `bin\redlarp.ps1` (menu interativo de perfis `LARP_*`, escolha de `Series X` / `Series S`, `larp-znver5.exe` em Zen 5 e toggle do World Menu no `F10`).
+- **`PACKAGE_LAUNCHER=1`:** inclui `mimesis.cmd` e `bin\mimesis.ps1` (de `tools/launcher/`) (menu interativo de perfis `LARP_*`, escolha de `Series X` / `Series S`, `larp-znver5.exe` em Zen 5 e toggle do World Menu no `F10`).
 - **`PACKAGE_ZNVER5=<caminho>`:** inclui `bin\larp-znver5.exe` ao lado do `bin\larp.exe` portável.
 
 Build de teste com PRs de terceiros: branch `amd-<versão>-prs` a partir da

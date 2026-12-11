@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Lays out the UPDATE package from a release build: bin\larp.exe,
-    bin\shader-replace\, the redlarp.cmd launcher, BUILD.txt and
+    bin\shader-replace\, the mimesis.cmd launcher, BUILD.txt and
     SHA256SUMS.txt; with -Zip, zips it too.
 
 .DESCRIPTION
@@ -10,7 +10,7 @@
     $Base Larp\ folder.
 
 .EXAMPLE
-    .\tools\package-update.ps1 -Title "RedLarp local" -Zip out\redlarp-local-windows-amd-UPDATE.zip
+    .\tools\package-update.ps1 -Title "Mimesis local" -Zip out\mimesis-local-windows-amd-UPDATE.zip
 #>
 [CmdletBinding()]
 param(
@@ -36,13 +36,13 @@ try {
     New-Item -ItemType Directory -Force "$Out/bin" | Out-Null
     Copy-Item $Exe "$Out/bin/larp.exe"
     Copy-Item -Recurse target/shader-replace "$Out/bin/shader-replace"
-    Copy-Item tools/redlarp-launch/redlarp.cmd "$Out/redlarp.cmd"
-    Copy-Item tools/redlarp-launch/redlarp.ps1 "$Out/bin/redlarp.ps1"
+    Copy-Item tools/launcher/mimesis.cmd "$Out/mimesis.cmd"
+    Copy-Item tools/launcher/mimesis.ps1 "$Out/bin/mimesis.ps1"
 
     $rev = git rev-parse --short=12 HEAD
     @(
         "$Title ($rev) - Windows, AMD Radeon - UPDATE"
-        "Extract over a $Base Larp\ folder and start redlarp.cmd."
+        "Extract over a $Base Larp\ folder and start mimesis.cmd."
         "What changed: CHANGELOG.md in the source at $rev."
     ) | Set-Content -Encoding ascii "$Out/BUILD.txt"
 

@@ -11,9 +11,9 @@
 # PACKAGE_NOTES=<file> adds that file's text to the LEIA-ME. PACKAGE_EXE=<path>
 # packages that larp.exe instead of target/release's (a --profile fast build).
 # PACKAGE_KIND=stable labels the LEIA-ME a stable build instead of a test
-# one. PACKAGE_LAUNCHER=1 adds tools/redlarp-launch (redlarp.cmd at the top,
-# bin\redlarp.ps1). PACKAGE_ZNVER5=<path> adds that build as
-# bin\larp-znver5.exe beside the portable bin\larp.exe (redlarp.ps1 starts it
+# one. PACKAGE_LAUNCHER=1 adds tools/launcher (mimesis.cmd at the top,
+# bin\mimesis.ps1). PACKAGE_ZNVER5=<path> adds that build as
+# bin\larp-znver5.exe beside the portable bin\larp.exe (mimesis.ps1 starts it
 # on Zen 5 processors only).
 # PACKAGE_PRS=<file> replaces the third-party PR list worked out from the
 # titles (a picked commit can end in an issue's "(#N)", not its PR's). Commits titled
@@ -100,13 +100,13 @@ if [ -n "${PACKAGE_ZNVER5:-}" ]; then
     znver_note="
 ### Build comum (\`bin\\larp.exe\`) vs Zen 5 (\`bin\\larp-znver5.exe\`)
 - **\`bin\\larp.exe\` (comum / portavel):** compilada para x86-64 generico; roda em qualquer CPU Intel ou AMD.
-- **\`bin\\larp-znver5.exe\` (especial Zen 5):** compilada com \`target-cpu=znver5\` (perfil \`fast\` com LTO) exclusivamente para **AMD Ryzen 9000 e Ryzen AI 300**. Acelera o lado da **CPU** (carregamento, descompressao/streaming \`BCPack\`, traducao de shaders e preparacao de comandos) — nao aumenta FPS quando o gargalo e a GPU. Fecha imediatamente em CPUs nao-Zen 5, por isso o \`redlarp.cmd\` so a oferece quando detecta um Zen 5 e usa a \`larp.exe\` portavel nos demais."
+- **\`bin\\larp-znver5.exe\` (especial Zen 5):** compilada com \`target-cpu=znver5\` (perfil \`fast\` com LTO) exclusivamente para **AMD Ryzen 9000 e Ryzen AI 300**. Acelera o lado da **CPU** (carregamento, descompressao/streaming \`BCPack\`, traducao de shaders e preparacao de comandos) — nao aumenta FPS quando o gargalo e a GPU. Fecha imediatamente em CPUs nao-Zen 5, por isso o \`mimesis.cmd\` so a oferece quando detecta um Zen 5 e usa a \`larp.exe\` portavel nos demais."
 fi
 launcher=
 if [ "${PACKAGE_LAUNCHER:-0}" = 1 ]; then
-    cp tools/redlarp-launch/redlarp.cmd "$out/stage/"
-    cp tools/redlarp-launch/redlarp.ps1 "$out/stage/bin/"
-    launcher="Iniciar: redlarp.cmd (escolhe perfil, Series X/S e World Menu no F10; Enter repete o ultimo)
+    cp tools/launcher/mimesis.cmd "$out/stage/"
+    cp tools/launcher/mimesis.ps1 "$out/stage/bin/"
+    launcher="Iniciar: mimesis.cmd (escolhe perfil, Series X/S e World Menu no F10; Enter repete o ultimo)
 ou series-x.cmd / series-s.cmd como antes."
 fi
 if [ "${PACKAGE_KIND:-test}" = stable ]; then
@@ -119,9 +119,9 @@ O RedLarp e uma versao de testes e desenvolvimento para AMD Radeon em apoio ao l
 else
     kind="build de TESTE"
     kind_note="AVISO [Test / Pre-release]: build de testes para desenvolvimento do larpcity/larp em AMD Radeon. Ainda nao foi amplamente testada — toda nova implementacao validada aqui vira PR no upstream.
-Se houver crash ou problema visual no perfil [1] Recommended, teste o perfil [2] Safe (ou [4] GPU crash capture para DRED) no redlarp.cmd e envie logs com bin\\larp.exe zip-logs."
+Se houver crash ou problema visual no perfil [1] Recommended, teste o perfil [2] Safe (ou [4] GPU crash capture para DRED) no mimesis.cmd e envie logs com bin\\larp.exe zip-logs."
     rn_badge="Pre-release [Test]"
-    rn_warn="> **Aviso (${rn_badge}):** Esta e uma build de **testes e desenvolvimento** para AMD Radeon em apoio ao **larpcity/larp** e **ainda nao foi amplamente testada**. Todas as novas implementacoes validadas aqui sao enviadas como PRs ao upstream. Se algo falhar no perfil \`[1] Recommended\`, tente \`[2] Safe\` (ou \`[4] GPU crash capture\` para DRED) no \`redlarp.cmd\` e reporte com \`bin\\larp.exe zip-logs\`."
+    rn_warn="> **Aviso (${rn_badge}):** Esta e uma build de **testes e desenvolvimento** para AMD Radeon em apoio ao **larpcity/larp** e **ainda nao foi amplamente testada**. Todas as novas implementacoes validadas aqui sao enviadas como PRs ao upstream. Se algo falhar no perfil \`[1] Recommended\`, tente \`[2] Safe\` (ou \`[4] GPU crash capture\` para DRED) no \`mimesis.cmd\` e reporte com \`bin\\larp.exe zip-logs\`."
 fi
 cat >"$out/stage/LEIA-ME-$name.txt" <<EOF
 RedLarp $name (UPDATE) - Windows, AMD Radeon - $kind

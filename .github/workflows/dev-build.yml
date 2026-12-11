@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PROJECT: RedLarp
-  SLUG: redlarp
+  PROJECT: Mimesis
+  SLUG: mimesis
   BASE_PACKAGE: larp v1.3.0
   CARGO_TERM_COLOR: always
 
