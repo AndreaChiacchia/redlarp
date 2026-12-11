@@ -1,0 +1,50 @@
+name: Dev build (UPDATE zip)
+
+# Every push to main builds the UPDATE package as a 90-day artifact, for
+# testing before a release. CI runs the full test suite on the same push. The
+# window title says "LarpCity dev"; the log names the commit.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-build
+  cancel-in-progress: true
+
+env:
+  PROJECT: RedLarp
+  SLUG: redlarp
+  BASE_PACKAGE: larp v1.3.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the Rust version; this installs it.
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Build larp.exe
+        run: cargo build --release -p larp
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          ./tools/package-update.ps1 -Title "$env:PROJECT dev build" -Base $env:BASE_PACKAGE
+          "name=$env:SLUG-dev-$(git rev-parse --short HEAD)-windows-amd-UPDATE" >> $env:GITHUB_OUTPUT
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: out/package
+          retention-days: 90

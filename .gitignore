@@ -2,3 +2,6 @@
 **/*.rs.bk
 
 /target-*
+
+# tools/package-update.ps1 output
+/out

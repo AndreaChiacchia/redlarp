@@ -134,7 +134,7 @@ jobs:
           fi
           BASE="${{ github.event.pull_request.base.sha }}"
           HEAD="${{ github.event.pull_request.head.sha }}"
-          NON_DOCS=$(git diff --name-only "$BASE" "$HEAD" | grep -vE '^(docs/|locales/|\.github/ISSUE_TEMPLATE/|README\.md$|CONTRIBUTING\.md$|LICENSE)' || true)
+          NON_DOCS=$(git diff --name-only "$BASE" "$HEAD" | grep -vE '^(docs/|locales/|\.github/ISSUE_TEMPLATE/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|LICENSE)' || true)
           if [ -z "$NON_DOCS" ]; then
             echo "Docs/locales-only PR detected — skipping full Rust release build."
             echo "code_changed=false" >> "$GITHUB_OUTPUT"

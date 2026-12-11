@@ -1,0 +1,131 @@
+name: Release
+
+# Tests, builds and publishes a release. Start it either way:
+#   - push a tag: vX.Y.Z (stable) or vX.Y.Z-rc.N (pre-release);
+#   - Actions > Release > Run workflow on main, with the version: main's head
+#     is tagged v<version> once the build passes.
+# The notes are CHANGELOG.md's section for the version (tools/release-notes.sh),
+# then the install steps and SHA-256 sums.
+
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release from main's head (1.0.1, or 1.1.0-rc.1 for a pre-release)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # The project's name in release titles, file names and the in-game build name.
+  PROJECT: RedLarp
+  SLUG: redlarp
+  # The package a release is extracted over, and the upstream commit the first
+  # release is compared with (larp v1.3.0's AMD build, release/amd-v1.3.0).
+  BASE_PACKAGE: larp v1.3.0
+  FIRST_BASE: 5abf5e33
+  # Where "#N" and "PR #N:" in commit titles point.
+  UPSTREAM: larpcity/larp
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Test, build and publish
+    runs-on: windows-latest
+    permissions:
+      contents: write # the tag and the release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # every tag, for the notes' compare base
+
+      - name: Version
+        id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run the release from main."; exit 1; }
+            version=${INPUT_VERSION#v}
+          else
+            version=${GITHUB_REF_NAME#v}
+          fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$version' is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-pre."
+            exit 1
+          fi
+          tag=v$version
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists."
+            exit 1
+          fi
+          prerelease=false
+          [[ $version == *-* ]] && prerelease=true
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+            echo "zip=$SLUG-$tag-windows-amd-UPDATE.zip"
+          } >> "$GITHUB_OUTPUT"
+
+      # rust-toolchain.toml pins the Rust version; this installs it.
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build larp.exe
+        env:
+          LARP_BUILD: ${{ env.SLUG }}-${{ steps.v.outputs.tag }}-amd
+        run: cargo build --release -p larp
+
+      - name: Package
+        shell: pwsh
+        run: ./tools/package-update.ps1 -Title "$env:PROJECT ${{ steps.v.outputs.tag }}" -Base $env:BASE_PACKAGE -Zip "out/${{ steps.v.outputs.zip }}"
+
+      - name: Notes
+        shell: bash
+        env:
+          ZIP: ${{ steps.v.outputs.zip }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          zip_sha=$(sha256sum "out/$ZIP" | cut -d' ' -f1)
+          exe_sha=$(sha256sum out/package/bin/larp.exe | cut -d' ' -f1)
+          {
+            bash tools/release-notes.sh "${{ steps.v.outputs.version }}"
+            cat <<EOF
+
+          ### Install
+          Extract \`$ZIP\` over a working $BASE_PACKAGE \`Larp\\\` folder (saves, settings and the shader cache stay), then start \`redlarp.cmd\` and pick a profile: [1] Recommended to start, [2] Safe if anything misbehaves. The window title shows \`LarpCity $SLUG-$TAG-amd\`.
+
+          | File | SHA-256 |
+          |---|---|
+          | \`$ZIP\` | \`$zip_sha\` |
+          | \`bin\\larp.exe\` | \`$exe_sha\` |
+          EOF
+          } > out/notes.md
+          cat out/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.v.outputs.zip }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          flags=()
+          [ "${{ steps.v.outputs.prerelease }}" = true ] && flags+=(--prerelease)
+          [ "$GITHUB_EVENT_NAME" = push ] && flags+=(--verify-tag)
+          gh release create "$TAG" "out/$ZIP" --target "$GITHUB_SHA" \
+            --title "$PROJECT $TAG" --notes-file out/notes.md "${flags[@]}"
