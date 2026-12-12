@@ -2286,10 +2286,12 @@ extern "system" fn settings_asked(manager: usize) -> u64 {
     original(manager)
 }
 
-/// Places the opt-in rain switches of the weather calendar
+/// Places the rain switches of the weather calendar
 /// (`LARP_WEATHER_RAIN_SKY`, `LARP_WEATHER_RAIN_LINEAR`; `larp_hle::weather`,
-/// #5574) in the image at `base`, if either is set and it is a build we
-/// have the sites for. Call before the title runs.
+/// #5574; on by default in Mimesis) in the image at `base`, if either is on
+/// and it is a build we have the sites for. Call before the title runs, and
+/// before `weather::install`, whose detour at the update's entry the rain
+/// sky's byte check would refuse.
 pub fn weather_rain(blake3_hex: &str, base: usize) {
     if !larp_hle::weather::wanted() {
         return;

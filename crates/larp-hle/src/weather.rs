@@ -21,6 +21,10 @@
 //!   the map's `2K - 1` term goes from 0.2 to 0.55; 0 and 1 unchanged. A
 //!   per-thread copy of the block is sent; the title's block is not
 //!   written.
+//!
+//! Mimesis turns both on by default (`LARP_WEATHER_RAIN_SKY` as `1`, the
+//! exponent 0.5): `LARP_WEATHER_RAIN_SKY=0` and `LARP_WEATHER_RAIN_LINEAR=0`
+//! turn them off. Upstream they are off unless set.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -44,16 +48,24 @@ mod rain_sky;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
-fn var_is(name: &str, value: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| v.trim() == value)
+/// A switch that is on unless set to `0`, `off`, `false` or `no` (any case).
+fn on_unless_off(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
 }
 
-/// `LARP_WEATHER_RAIN_SKY=1|N` ([`rain_sky`]); off unless its functions were checked.
+/// `LARP_WEATHER_RAIN_SKY=1|N` ([`rain_sky`]), `1` when unset; off unless its functions were
+/// checked.
 static RAIN_SKY: LazyLock<rain_sky::Mode> =
     LazyLock::new(|| rain_sky::mode(std::env::var("LARP_WEATHER_RAIN_SKY").ok().as_deref()));
 static RAIN_SKY_OK: AtomicBool = AtomicBool::new(false);
-/// `LARP_WEATHER_RAIN_LINEAR=1` ([`rain_linear`]).
-static RAIN_LINEAR: LazyLock<bool> = LazyLock::new(|| var_is("LARP_WEATHER_RAIN_LINEAR", "1"));
+/// `LARP_WEATHER_RAIN_LINEAR` ([`rain_linear`]), on unless `0`.
+static RAIN_LINEAR: LazyLock<bool> =
+    LazyLock::new(|| on_unless_off(std::env::var("LARP_WEATHER_RAIN_LINEAR").ok().as_deref()));
 
 /// # Safety
 /// The checked image at `base`, on the title's thread before the weather update.
@@ -112,7 +124,7 @@ unsafe extern "C" fn frame(_regs: *mut Regs) {
     unsafe { rain_sky::step(base, *RAIN_SKY) };
 }
 
-/// Whether either switch is set (the caller looks the table up only then).
+/// Whether either switch is on (the caller looks the table up only then).
 pub fn wanted() -> bool {
     *RAIN_LINEAR || *RAIN_SKY != rain_sky::Mode::Off
 }
@@ -156,6 +168,21 @@ pub unsafe fn install(table: &'static WeatherRain, base: usize) {
             BASE.store(0, Ordering::Release);
             RAIN_SKY_OK.store(false, Ordering::Release);
             tracing::warn!(error = %e, "weather rain sky: frame hook not placed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_unless_off;
+
+    #[test]
+    fn the_linear_switch_is_on_unless_turned_off() {
+        assert!(on_unless_off(None));
+        assert!(on_unless_off(Some("1")));
+        assert!(on_unless_off(Some(" 1 ")));
+        for off in ["0", " 0 ", "off", "OFF", "false", "No"] {
+            assert!(!on_unless_off(Some(off)), "{off:?}");
         }
     }
 }

@@ -77,6 +77,8 @@ pub(super) enum Mode {
     Type(u32),
 }
 
+/// `LARP_WEATHER_RAIN_SKY`. Unset is `1`: Mimesis turns the switch on by
+/// default. `0`, or any value that is not `1` or 2-167, turns it off.
 pub(super) fn mode(value: Option<&str>) -> Mode {
     match value.map(str::trim) {
         Some("1") => Mode::Base,
@@ -84,7 +86,7 @@ pub(super) fn mode(value: Option<&str>) -> Mode {
             Ok(n) if (2..TYPES).contains(&n) => Mode::Type(n),
             _ => Mode::Off,
         },
-        None => Mode::Off,
+        None => Mode::Base,
     }
 }
 
@@ -611,7 +613,9 @@ mod tests {
         assert_eq!(mode(Some("0")), Mode::Off);
         assert_eq!(mode(Some("168")), Mode::Off);
         assert_eq!(mode(Some("x")), Mode::Off);
-        assert_eq!(mode(None), Mode::Off);
+        assert_eq!(mode(Some("off")), Mode::Off);
+        // On by default in Mimesis.
+        assert_eq!(mode(None), Mode::Base);
     }
 
     #[test]
