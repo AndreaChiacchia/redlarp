@@ -6,6 +6,18 @@ Before tagging a release, add its section here: `bash tools/release-notes.sh --d
 
 ## [Unreleased]
 
+## [1.1.0-rc.1] - 2026-12-12
+
+Pre-release for testing: Mimesis 1.0.0 plus rain from the weather calendar, on by default. Extract it over a larp v1.3.0 `Larp\` folder, or over Mimesis 1.0.0.
+
+Cache: NONE. No shader or pipeline changes: updating from Mimesis 1.0.0 keeps your compiled shaders.
+
+### Fidelity
+- Rain from the weather calendar: its rain types (drizzle, shower and the like) rain in free roam instead of drawing a dry sky with almost no rain. Two switches, both on here and off upstream: `LARP_WEATHER_RAIN_SKY=1` gives those types the sky of their base type, and `LARP_WEATHER_RAIN_LINEAR=1` sends light rain's coverage as `K^0.5` (`LARP_WEATHER_RAIN_LINEAR_EXP` sets the exponent). `=0` turns either off, and profile [2] Safe turns both off. Game build 1.0.2.1 only. LarpCity [#5618](https://github.com/larpcity/larp/pull/5618), still a draft upstream: its author tested it on AMD under Linux/Proton, not yet on Windows. Rain streaks in the air can still look faint next to the rain's sound and splashes.
+- The rain sky runs next to `LARP_WEATHER_FIX`: it is placed before the weather fix's own hook, so both are active.
+
+If it rains for you (or does not), say so in an issue with your GPU, driver and the profile you picked: that decides whether it stays on for 1.1.0.
+
 ## [1.0.0] - 2026-12-11
 
 First release on this fork's own version line: [RedLarp](https://github.com/snakeed/RedLarp) `v1.3.0-amd-redlarp.2` plus the changes below. Extract it over a larp v1.3.0 `Larp\` folder.
