@@ -10,10 +10,27 @@
 //!
 //! The hair resolve's own descriptor table names the two textures ([`note`]);
 //! a copy into either is read at its recording (`crate::list`).
+//!
+//! Mimesis: `LARP_HAIR_TABLES=0` turns it off ([`ON`]); no table is then
+//! noted, and every copy is read at submission as before.
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::descriptor::View;
+
+/// `LARP_HAIR_TABLES`: on unless `0`, `off`, `false` or `no` (any case).
+static ON: LazyLock<bool> =
+    LazyLock::new(|| on_unless_off(std::env::var("LARP_HAIR_TABLES").ok().as_deref()));
+
+fn on_unless_off(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
 
 /// The hair resolve's programs (`CS_ResolveToGBufferTiled_0` to `_7`).
 const RESOLVE: [&str; 8] = [
@@ -59,7 +76,9 @@ pub(crate) fn resolves(hash: &str) -> bool {
 
 /// The hair resolve runs with these views at [`VIEWS_AT`].
 pub(crate) fn note(views: [Option<View>; 2]) {
-    TABLES.note(views);
+    if *ON {
+        TABLES.note(views);
+    }
 }
 
 /// Whether the texture object `resource` is one of the two tables.
@@ -90,5 +109,14 @@ mod tests {
     fn the_resolve_is_told_by_its_whole_hash() {
         assert!(resolves("1c8165626a581de4") && resolves("54bcc8478432ba15"));
         assert!(!resolves("1c81") && !resolves(""));
+    }
+
+    #[test]
+    fn the_switch_is_on_unless_turned_off() {
+        assert!(on_unless_off(None));
+        assert!(on_unless_off(Some("1")));
+        for off in ["0", " 0 ", "off", "OFF", "false", "No"] {
+            assert!(!on_unless_off(Some(off)), "{off:?}");
+        }
     }
 }
