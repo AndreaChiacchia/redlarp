@@ -6,6 +6,17 @@ Before tagging a release, add its section here: `bash tools/release-notes.sh --d
 
 ## [Unreleased]
 
+## [1.1.0-rc.2] - 2026-12-12
+
+Pre-release for testing: 1.1.0-rc.1 plus a fix for flickering hair. Extract it over a larp v1.3.0 `Larp\` folder, or over Mimesis 1.0.0 or 1.1.0-rc.1.
+
+Cache: NONE. No shader or pipeline changes: updating from Mimesis 1.0.0 or 1.1.0-rc.1 keeps your compiled shaders.
+
+### Fidelity
+- Hair, wigs and beards no longer flash another hair's colour for a frame (most visible at a 30 fps cap, and on the wig in the mission where you put it on). The two small textures that hold the colours of the hair on screen are now copied when the game records the copy, not later when the list is submitted, by which time the game could have written the next frame's rows there. Every other copy is unchanged. On by default; `LARP_HAIR_TABLES=0` turns it off, and so does profile [2] Safe. From the patch pedrovl97-netizen posted on LarpCity [#3450](https://github.com/larpcity/larp/issues/3450) (not a pull request upstream). Its author measured the flicker going from 15-59 a minute to none, on NVIDIA; not yet tested on AMD.
+
+If your hair or the wig still flickers (or now looks wrong), say so in an issue with your GPU, driver, frame rate cap and the profile you picked.
+
 ## [1.1.0-rc.1] - 2026-12-12
 
 Pre-release for testing: Mimesis 1.0.0 plus rain from the weather calendar, on by default. Extract it over a larp v1.3.0 `Larp\` folder, or over Mimesis 1.0.0.

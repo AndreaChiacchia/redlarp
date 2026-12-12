@@ -51,6 +51,7 @@ On top of larp v1.3.0 (AMD):
 | LarpCity [#3260](https://github.com/larpcity/larp/pull/3260), [#3261](https://github.com/larpcity/larp/pull/3261) | Mirror makeup without glossy or dark-brown faces |
 | LarpCity [#5399](https://github.com/larpcity/larp/pull/5399), [#4910](https://github.com/larpcity/larp/pull/4910), [#4404](https://github.com/larpcity/larp/pull/4404), [#5400](https://github.com/larpcity/larp/pull/5400) | Less stutter when aiming, and in the phone, binoculars and inspect views |
 | LarpCity [#5618](https://github.com/larpcity/larp/pull/5618) | Rain from the weather calendar's rain types (`LARP_WEATHER_RAIN_SKY`, `LARP_WEATHER_RAIN_LINEAR`, on by default; off in Safe) |
+| LarpCity [#3450](https://github.com/larpcity/larp/issues/3450), patch by pedrovl97-netizen | Hair, wigs and beards without one-frame colour flashes (`LARP_HAIR_TABLES`, on by default; off in Safe) |
 
 The details for each version are in [CHANGELOG.md](CHANGELOG.md).
 
